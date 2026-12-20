@@ -38,12 +38,12 @@ jobs:
 
     steps:
       - name: 检出本次推送的提交与全部标签
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
       - name: 根据 global.json 安装 .NET SDK
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v5
         with:
           global-json-file: global.json
 
@@ -70,7 +70,7 @@ jobs:
         run: ./.github/scripts/Invoke-NuGetReleaseBuild.ps1 -Version $env:RELEASE_VERSION
 
       - name: 保存已验证的发布包
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: nuget-${{ steps.release.outputs.version }}
           path: artifacts/nuget/*

@@ -42,7 +42,10 @@ XY.CO2NET 是一个多项目基础能力集合仓库，覆盖缓存、短信、O
 
 ## master 自动发布 NuGet
 
-**通过 Pull Request（PR）合并到 `master` 即可发布。** 推送工作分支、创建或更新 PR 都不会发包。合并后，`master` 的 `push` 事件会触发[发布工作流](.github/workflows/nuget-publish.yml)。即使只修改 README，合并后也会发布全部 7 个包。
+**代码通过 Pull Request（PR）合并到 `master` 后，自动发布全部 7 个包。** 推送工作分支、创建或更新 PR 都不会发包。[发布工作流](.github/workflows/nuget-publish.yml) 根据本次合并实际变更的文件决定是否运行。
+
+- **跳过发布**的范围包括任意目录的 `README.md` 和仓库根目录 `docs/` 下的所有文件。若本次变更全部在此范围内，工作流不会运行，也不会创建标签或占用版本号。包内 README 会随下一次发布更新。
+- **发布全部 7 个包**的条件是至少有一个文件在上述范围以外。例如，同时修改源码和 README，或只改项目文件、依赖配置、工作流，都会触发发布。
 
 ### 提交并合并 PR
 
@@ -66,7 +69,7 @@ XY.CO2NET 是一个多项目基础能力集合仓库，覆盖缓存、短信、O
 
 3. 验证通过后执行 `git push -u origin docs/update-guide`，在 GitHub 创建 PR，选择 `master` 作为目标分支。若先创建草稿，检查完成后将其标记为 **Ready for review**。
 4. 核对 PR 的文件差异和合并条件。当前分支保护要求通过 PR 合并，必需批准数为 0。有合并权限的维护者可选择 **Merge pull request** 并确认合并，无需他人批准。若 GitHub 提示需要绕过规则，请先检查未满足的条件。
-5. 合并后在 [GitHub Actions](https://github.com/qideqian/XY.CO2NET/actions/workflows/nuget-publish.yml) 查看对应合并提交的运行结果。无需再次推送 `master`、手动启动发布或创建标签。
+5. 上例只修改了 `README.md`，合并后不会产生发布记录。若合并包含代码等变更，请在 [GitHub Actions](https://github.com/qideqian/XY.CO2NET/actions/workflows/nuget-publish.yml) 查看对应合并提交的运行结果，无需再次推送 `master`、手动启动发布或创建标签。
 
 ### 自动发布与核验
 
@@ -105,7 +108,7 @@ XY.CO2NET 是一个多项目基础能力集合仓库，覆盖缓存、短信、O
 - 工作流使用自带的 `GITHUB_TOKEN`，通过 `contents: write` 创建标签。如果仓库标签规则限制创建 `v*`，需要允许该工作流；标签推送失败时不会开始上传 NuGet。
 - 构建、测试、包检查或临时凭据获取失败时，工作流不会创建标签或上传包。标签只表示该版本已绑定到指定提交，仍需核对上传结果和 NuGet 公共索引。
 - 标签创建成功后若上传中断，在原 Actions 运行中选择 **Re-run failed jobs**。脚本会复用该提交已有的标签，跳过已经发布的包并补发剩余包和符号包，不额外增加版本，也不移动标签。
-- 支持在 Actions 中选择 `master` 手动运行；其他分支会跳过发布。同一个已打标签的提交再次手动运行，也会复用原版本。
+- 在 Actions 中选择 `master` 手动运行时，工作流不检查变更路径。即使最新提交只改了文档，也可以手动发布。已打标签的提交会复用原版本，其他分支会跳过发布。
 
 ### 本地验证
 
@@ -125,7 +128,7 @@ $release = ./.github/scripts/Get-NuGetReleaseVersion.ps1
 ./.github/scripts/Invoke-NuGetReleaseBuild.ps1 -Version $release.Version -OutputDirectory artifacts/nuget-local
 ```
 
-`artifacts/` 已被 Git 忽略。本地验证不会向 GitHub 或 NuGet 写入数据。重复验证时请指定新的空输出目录。正式版本由工作流在 PR 合并后重新计算。
+`artifacts/` 已被 Git 忽略。本地验证不会向 GitHub 或 NuGet 写入数据。重复验证时请指定新的空输出目录。工作流在实际发布时重新计算正式版本。
 
 ## 安全扫描（gitleaks）
 

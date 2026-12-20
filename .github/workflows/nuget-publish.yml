@@ -4,6 +4,10 @@ on:
   push:
     branches:
       - master
+    # 仅修改 README 或文档目录时跳过发布，混合改动仍发布全部包。
+    paths-ignore:
+      - '**/README.md'
+      - 'docs/**'
   workflow_dispatch: {}
 
 # 所有发布共用一把锁，排队执行，避免并行计算得到相同补丁版本。

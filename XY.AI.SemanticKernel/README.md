@@ -38,7 +38,9 @@ var extractor = sp.GetRequiredService<IAIStructuredDataExtractor>();
 var dto = await extractor.ExtractDataAsync<MyDto>("文本内容");
 ```
 
-> 说明：`ExtractDataAsync<T>` 会要求模型只输出 JSON，并自动清理 ```json 代码块标记后再反序列化。
+默认提示词按 `System.Text.Json` 的字段映射生成，支持 `[JsonPropertyName]`、`[JsonIgnore]` 和 `List<T>`。指定列表类型时会要求模型返回 JSON 数组。
+
+提取器会移除 JSON 代码块标记。空白文本、空代码块和 JSON `null` 返回 `null`，`{}` 仍按目标类型反序列化。非空且无法解析的响应仍抛出 `InvalidOperationException`。原来通过捕获异常处理空文本的调用方，升级后应检查返回值。
 
 ## 配置文件说明（推荐）
 
@@ -47,6 +49,8 @@ var dto = await extractor.ExtractDataAsync<MyDto>("文本内容");
 - `AIServices`：多模型服务配置
 - `XYAIStructuredData`：结构化提取行为配置
 - `XYAIOpenAI`：仅使用 OpenAI 一站式注册时的简化配置
+
+新建 `XYAIOpenAIOptions` 时，未赋值的 `ModelId` 和 `ApiKey` 默认为空字符串。若原先通过 `== null` 判断缺项，请改用 `string.IsNullOrWhiteSpace`。从配置注册服务时，两项仍然必填。可选的 `configure` 委托可以省略或显式传入 `null`。
 
 完整示例：
 
@@ -154,6 +158,15 @@ builder.Services.AddXYAIStructuredDataExtractor(builder.Configuration);
 ```csharp
 builder.Services.AddXYAIStructuredDataExtractorWithAIServices(builder.Configuration);
 ```
+
+单次提取可使用配置中的 `ServiceId` 指定模型。
+
+```csharp
+var settings = new PromptExecutionSettings { ServiceId = "QWenPlusAI" };
+var dto = await extractor.ExtractDataAsync<MyDto>("文本内容", settings);
+```
+
+未设置 `ServiceId` 或使用 `PromptExecutionSettings.DefaultServiceId` 时，仍使用默认模型。此前提取器会忽略显式传入的标识。升级后请核对标识与注册值的大小写，未注册的标识会抛出 `InvalidOperationException`，不会改用默认模型。
 
 ## 接口注册方法总览
 

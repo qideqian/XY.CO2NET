@@ -19,6 +19,8 @@ namespace XY.CO2NET.Cache
         private System.Web.Caching.Cache _cache = LocalObjectCacheHelper.LocalObjectCache;
 #else
         private IMemoryCache _cache = LocalObjectCacheHelper.LocalObjectCache;
+        /// <summary>同步缓存项和键索引的变更，防止枚举时列表被其他线程修改。</summary>
+        private readonly object _keyStoreLock = new object();
 #endif
 
         #endregion
@@ -32,23 +34,12 @@ namespace XY.CO2NET.Cache
         {
         }
 
-        //静态LocalCacheStrategy
-        public static LocalObjectCacheStrategy Instance
-        {
-            get
-            {
-                return Nested.instance;//返回Nested类中的静态成员instance
-            }
-        }
+        // PublicationOnly 不会缓存第一次因服务未注册而发生的异常。
+        private static readonly Lazy<LocalObjectCacheStrategy> Shared = new Lazy<LocalObjectCacheStrategy>(
+            () => new LocalObjectCacheStrategy(), System.Threading.LazyThreadSafetyMode.PublicationOnly);
 
-        class Nested
-        {
-            static Nested()
-            {
-            }
-            //将instance设为一个初始化的LocalCacheStrategy新实例
-            internal static readonly LocalObjectCacheStrategy instance = new LocalObjectCacheStrategy();
-        }
+        /// <summary>返回已初始化的本地缓存策略，缺少服务时可在补齐注册后重试。</summary>
+        public static LocalObjectCacheStrategy Instance => Shared.Value;
 
         #endregion
 
@@ -60,6 +51,7 @@ namespace XY.CO2NET.Cache
         //}
 
         #region 同步方法
+        /// <summary>写入缓存，过期或被淘汰的键重新写入时只保留一条索引。</summary>
         public void Set(string key, object value, TimeSpan? expiry = null, bool isFullKey = false)
         {
             if (key == null || value == null)
@@ -72,52 +64,37 @@ namespace XY.CO2NET.Cache
 #if net48
             _cache[finalKey] = value;
 #else
-            var newKey = !CheckExisted(finalKey, true);
-
-            if (expiry.HasValue)
+            lock (_keyStoreLock)
             {
-                _cache.Set(finalKey, value, expiry.Value);
-            }
-            else
-            {
-                _cache.Set(finalKey, value);
-            }
-
-            //由于MemoryCache不支持遍历Keys，所以需要单独储存
-            if (newKey)
-            {
-                var keyStoreFinalKey = LocalObjectCacheHelper.GetKeyStoreKey(this);
-                List<string> keys;
-                if (!CheckExisted(keyStoreFinalKey, true))
+                var indexKey = LocalObjectCacheHelper.GetKeyStoreKey(this);
+                if (expiry.HasValue)
                 {
-                    keys = new List<string>();
+                    _cache.Set(finalKey, value, expiry.Value);
                 }
                 else
                 {
-                    keys = _cache.Get<List<string>>(keyStoreFinalKey);
+                    _cache.Set(finalKey, value);
                 }
-                keys.Add(finalKey);
-                _cache.Set(keyStoreFinalKey, keys);
+
+                var keys = _cache.GetOrCreate(indexKey, _ => new CacheKeyList());
+                keys.Track(finalKey);
             }
 #endif
         }
 
+        /// <summary>移除缓存项，并同步清理当前命名空间的键索引。</summary>
         public void RemoveFromCache(string key, bool isFullKey = false)
         {
             var cacheKey = GetFinalKey(key, isFullKey);
+#if net48
             _cache.Remove(cacheKey);
-
-#if !net48
-            //移除key
-            var keyStoreFinalKey = LocalObjectCacheHelper.GetKeyStoreKey(this);
-            if (CheckExisted(keyStoreFinalKey, true))
+#else
+            lock (_keyStoreLock)
             {
-                var keys = _cache.Get<List<string>>(keyStoreFinalKey);
-                keys.Remove(cacheKey);
-                _cache.Set(keyStoreFinalKey, keys);
+                _cache.Remove(cacheKey);
+                _cache.Get<CacheKeyList>(LocalObjectCacheHelper.GetKeyStoreKey(this))?.Forget(cacheKey);
             }
 #endif
-
         }
 
         public object Get(string key, bool isFullKey = false)
@@ -168,6 +145,7 @@ namespace XY.CO2NET.Cache
 #endif
         }
 
+        /// <summary>返回读取时仍然存在的缓存项，排除过期或已被底层缓存淘汰的条目。</summary>
         public IDictionary<string, object> GetAll()
         {
             IDictionary<string, object> data = new Dictionary<string, object>();
@@ -179,20 +157,69 @@ namespace XY.CO2NET.Cache
                 data[cacheEnum.Key as string] = cacheEnum.Value;
             }
 #else
-            //获取所有Key
-            var keyStoreFinalKey = LocalObjectCacheHelper.GetKeyStoreKey(this);
-            if (CheckExisted(keyStoreFinalKey, true))
-            {
-                var keys = _cache.Get<List<string>>(keyStoreFinalKey);
-                foreach (var key in keys)
-                {
-                    data[key] = Get(key, true);
-                }
-            }
+            ReadLiveEntries(data);
 #endif
             return data;
-
         }
+
+#if !net48
+        /// <summary>保留原有 List 读取方式和写入顺序，使用集合为重复写入去重。</summary>
+        private sealed class CacheKeyList : List<string>
+        {
+            private readonly HashSet<string> _known = new HashSet<string>();
+
+            /// <summary>首次写入某个键时追加到列表。</summary>
+            public void Track(string key)
+            {
+                if (_known.Add(key))
+                {
+                    Add(key);
+                }
+            }
+
+            /// <summary>删除已移除的缓存键。</summary>
+            public void Forget(string key)
+            {
+                if (_known.Remove(key))
+                {
+                    Remove(key);
+                }
+            }
+
+            /// <summary>遍历时一并剔除失效键，避免逐项删除造成多次列表移动。</summary>
+            public void RemoveMissing(Predicate<string> missing)
+            {
+                RemoveAll(key => missing(key) && _known.Remove(key));
+            }
+        }
+
+        /// <summary>同步清理失效键并计数，按需将有效项复制到结果字典中。</summary>
+        private int ReadLiveEntries(IDictionary<string, object> data = null)
+        {
+            lock (_keyStoreLock)
+            {
+                var keys = _cache.Get<CacheKeyList>(LocalObjectCacheHelper.GetKeyStoreKey(this));
+                if (keys == null)
+                {
+                    return 0;
+                }
+
+                keys.RemoveMissing(key =>
+                {
+                    if (!_cache.TryGetValue(key, out var value))
+                    {
+                        return true;
+                    }
+                    if (data != null)
+                    {
+                        data[key] = value;
+                    }
+                    return false;
+                });
+                return keys.Count;
+            }
+        }
+#endif
 
         public bool CheckExisted(string key, bool isFullKey = false)
         {
@@ -205,21 +232,13 @@ namespace XY.CO2NET.Cache
 #endif
         }
 
+        /// <summary>统计当前缓存中仍然存在的条目。</summary>
         public long GetCount()
         {
 #if net48
             return _cache.Count;
 #else
-            var keyStoreFinalKey = LocalObjectCacheHelper.GetKeyStoreKey(this);
-            if (CheckExisted(keyStoreFinalKey, true))
-            {
-                var keys = _cache.Get<List<string>>(keyStoreFinalKey);
-                return keys.Count;
-            }
-            else
-            {
-                return 0;
-            }
+            return ReadLiveEntries();
 #endif
         }
 

@@ -32,8 +32,10 @@ namespace XY.CO2NET.RegisterServices
         public static IServiceCollection AddXYGlobalServices(this IServiceCollection serviceCollection, IConfiguration configuration)
         {
             XYDI.GlobalServiceCollection = serviceCollection;
-            serviceCollection.Configure<XYSetting>(configuration.GetSection("XYSetting"));
-            Config.XYSetting = configuration.GetSection("XYSetting").Get<XYSetting>();
+            var section = configuration.GetSection("XYSetting");
+            serviceCollection.Configure<XYSetting>(section);
+            // 缺省配置节时与 IOptions<XYSetting> 保持一致，避免覆盖为 null。
+            Config.XYSetting = section.Get<XYSetting>() ?? new XYSetting();
 
             // .net core 3.0 HttpClient 文档参考：https://docs.microsoft.com/zh-cn/aspnet/core/fundamentals/http-requests?view=aspnetcore-3.0
             //配置 HttpClient，可使用 Head 自定义 Cookie

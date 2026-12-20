@@ -109,10 +109,11 @@ public class OcrAppService
 ## 接口说明
 
 - `RecognizeImageAsync`：发送图片到 Umi-OCR 图片接口，返回合并文本。
-- `RecognizePdfAsync`：上传 PDF、轮询任务、下载结果并合并文本，最后执行任务清理。
+- `RecognizePdfAsync` 依次上传 PDF、轮询任务并下载结果。每页单独按纵坐标合并文本，同一纵坐标保留返回顺序。非空页按原页序排列，页间以系统换行符分隔。
 
 ## 注意事项
 
 - 使用前请确认 Umi-OCR 服务可访问。
-- `MaxPollingAttempts * PollingIntervalMilliseconds` 决定 PDF 任务最长等待时间。
+- 轮询间隔必须大于等于 0。轮询阶段的等待还包括每次 HTTP 请求耗时，需要限制总时长时可传入带超时的 `CancellationToken`。
+- 取得任务编号后，即使识别超时或调用方取消，也会尝试清理任务。清理使用独立的 2 秒超时，可能使调用稍晚返回。网络异常和清理超时不会覆盖识别结果或原始异常。
 - 若 Umi-OCR 返回格式与默认解析结构不一致，请按实际接口格式调整解析逻辑。

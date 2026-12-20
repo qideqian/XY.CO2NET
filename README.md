@@ -28,6 +28,8 @@ XY.CO2NET 是一个多项目基础能力集合仓库，覆盖缓存、短信、O
 - `net6.0`
 - `net10.0`
 
+本轮改动保留各包的目标框架和公开方法签名。升级前请查看[兼容性检查和升级注意事项](docs/COMPATIBILITY-REVIEW.md)，重点核对短信回调、AI 服务选择、缓存计数和 MVC 校验。
+
 ## NuGet 包发布说明（更新）
 
 - 多项目已统一补充 `PackageIcon`、`PackageReadmeFile`、License 与仓库元数据

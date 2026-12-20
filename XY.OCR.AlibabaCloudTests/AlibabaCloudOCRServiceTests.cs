@@ -127,6 +127,25 @@ public class AlibabaCloudOCRServiceTests
         Assert.AreEqual(raw, result);
     }
 
+    /// <summary>数字等普通识别文本也可能是合法 JSON，应原样返回。</summary>
+    [TestMethod]
+    [DataRow("2026")]
+    [DataRow("[]")]
+    [DataRow("null")]
+    public void ExtractText_ShouldPreserveNonObjectData(string data)
+    {
+        Assert.AreEqual(data, InvokeExtractText(data));
+    }
+
+    /// <summary>混合返回中只有有效词条参与拼接，无效元素不应导致整次识别失败。</summary>
+    [TestMethod]
+    public void ExtractText_ShouldKeepValidWords_WhenSomeEntriesAreMalformed()
+    {
+        const string json = """{"content":null,"prism_wordsInfo":[{"word":"甲"},null,{"word":2},{"word":"乙"}]}""";
+        Assert.AreEqual($"甲{Environment.NewLine}乙", InvokeExtractText(json));
+        Assert.AreEqual(string.Empty, InvokeExtractText("""{"content":null}"""));
+    }
+
     private static AlibabaCloudOCRService CreateService()
     {
         var options = new XYAlibabaCloudOCROptions

@@ -19,6 +19,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\XY.OCR.AlibabaCloud\XY.OCR.AlibabaCloud.csproj" />
+    <ProjectReference Include="..\XY.OCR.UmiOCR\XY.OCR.UmiOCR.csproj" />
+    <ProjectReference Include="..\XY.SMS\XY.SMS.csproj" />
   </ItemGroup>
 
 </Project>

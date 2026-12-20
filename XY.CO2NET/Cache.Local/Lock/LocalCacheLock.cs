@@ -2,7 +2,6 @@
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using XY.CO2NET.Trace;
 
 namespace XY.CO2NET.Cache
 {
@@ -22,17 +21,21 @@ namespace XY.CO2NET.Cache
         }
 
         /// <summary>
-        /// 锁存放容器   TODO：考虑分布式情况
+        /// 按资源名称记录当前持有者的标记，不强引用锁实例，以便实例仍可被回收。
         /// </summary>
-        private static Dictionary<string, object> LockPool = new Dictionary<string, object>();
+        private static readonly Dictionary<string, object> LockPool = new Dictionary<string, object>();
+        /// <summary>
+        /// 当前锁实例的持有者标记，区分同一资源先后发放的锁。
+        /// </summary>
+        private readonly object _owner = new object();
         /// <summary>
         /// 随机数
         /// </summary>
-        private static Random _rnd = new Random();
+        private static readonly Random _rnd = new Random();
         /// <summary>
         /// 读取LockPool时的锁
         /// </summary>
-        private static object lookPoolLock = new object();
+        private static readonly object lookPoolLock = new object();
 
         #region 同步方法
 
@@ -51,55 +54,56 @@ namespace XY.CO2NET.Cache
         }
 
         /// <summary>
-        /// 立即等待并抢夺锁
+        /// 尝试获取锁。未成功时按原重试上限同步等待。
         /// </summary>
         /// <returns></returns>
         public override ICacheLock Lock()
         {
-            int currentRetry = 0;
-            int maxRetryDelay = (int)_retryDelay.TotalMilliseconds;
-            while (currentRetry++ < _retryCount)
+            for (int attempt = 0; attempt < _retryCount; attempt++)
             {
-                #region 尝试获得锁
-                var getLock = false;
-                try
-                {
-                    lock (lookPoolLock)
-                    {
-                        if (LockPool.ContainsKey(_resourceName))
-                        {
-                            getLock = false;//已被别人锁住，没有取得锁
-                        }
-                        else
-                        {
-                            LockPool.Add(_resourceName, new object());//创建锁
-                            getLock = true;//取得锁
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    XYTrace.Log("本地同步锁发生异常：" + ex.Message);
-                    getLock = false;
-                }
-                #endregion
-
-                if (getLock)
-                {
-                    LockSuccessful = true;
-                    return this;//取得锁
-                }
-                Thread.Sleep(_rnd.Next(maxRetryDelay));
+                if (TryAcquire()) return this;
+                if (attempt + 1 < _retryCount) Thread.Sleep(GetRetryDelay());
             }
             LockSuccessful = false;
             return this;
         }
 
+        /// <summary>在同一临界区内检查持有者和登记资源，重复申请同一实例时保持成功状态。</summary>
+        private bool TryAcquire()
+        {
+            lock (lookPoolLock)
+            {
+                if (disposed) throw new ObjectDisposedException(nameof(LocalCacheLock));
+                if (LockPool.TryGetValue(_resourceName, out var owner))
+                {
+                    if (!ReferenceEquals(owner, _owner)) return false;
+                }
+                else
+                {
+                    LockPool.Add(_resourceName, _owner);
+                }
+                LockSuccessful = true;
+                return true;
+            }
+        }
+
+        /// <summary>为同步和异步重试生成相同范围的随机退避时间，单位为毫秒。</summary>
+        private int GetRetryDelay()
+        {
+            lock (lookPoolLock)
+            {
+                return _rnd.Next((int)_retryDelay.TotalMilliseconds);
+            }
+        }
+
+        /// <summary>
+        /// 仅释放当前实例持有的锁。手动释放后再调用 Dispose 不影响后续持有者。
+        /// </summary>
         public override void UnLock()
         {
-            if (LockSuccessful)
+            lock (lookPoolLock)
             {
-                lock (lookPoolLock)
+                if (LockPool.TryGetValue(_resourceName, out var owner) && ReferenceEquals(owner, _owner))
                 {
                     LockPool.Remove(_resourceName);
                 }
@@ -124,17 +128,23 @@ namespace XY.CO2NET.Cache
             return await new LocalCacheLock(strategy as LocalObjectCacheStrategy, resourceName, key, retryCount, retryDelay).LockAsync().ConfigureAwait(false);
         }
 
+        /// <summary>竞争期间异步等待，让调用线程能继续运行并释放已持有的锁。</summary>
         public override async Task<ICacheLock> LockAsync()
         {
-            await Task.CompletedTask;
-            return Lock();//此处使用同步方法，完成锁定
+            for (int attempt = 0; attempt < _retryCount; attempt++)
+            {
+                if (TryAcquire()) return this;
+                if (attempt + 1 < _retryCount) await Task.Delay(GetRetryDelay()).ConfigureAwait(false);
+            }
+            LockSuccessful = false;
+            return this;
         }
 
-        public override async Task UnLockAsync()
+        /// <summary>释放当前实例持有的资源，无需额外排队。</summary>
+        public override Task UnLockAsync()
         {
-            await Task.CompletedTask;
             UnLock();
-            return;
+            return Task.CompletedTask;
         }
         #endregion
     }

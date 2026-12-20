@@ -93,7 +93,7 @@ namespace XY.CO2NET.Helpers
         /// <param name="ignoreNulls">全局空值忽略开关；为 false 时，成员上的 IgnoreNullAttribute 以及名称或类型规则仍可要求忽略空值。</param>
         /// <param name="propertiesToIgnoreNull">按反射成员名称匹配的空值忽略名单（不是重命名后的 JSON 名称）</param>
         /// <param name="typesToIgnoreNull">未定义 net48 编译符号时，按 JSON 属性的 PropertyType 精确匹配空值忽略规则；不是按所属对象类型匹配。net48 的 CreateProperty 分支不使用此类型规则。</param>
-        /// <remarks>直接调用此构造函数时，两个名单应传入非 null 集合；本构造函数不补建集合，后续解析会调用它们的 Contains。</remarks>
+        /// <remarks>省略名称或类型名单时按空集合处理。</remarks>
         public JsonSettingWrap(bool ignoreNulls = false, List<string> propertiesToIgnoreNull = null, List<Type> typesToIgnoreNull = null)
         {
             ContractResolver = new JsonContractResolver(ignoreNulls, propertiesToIgnoreNull, typesToIgnoreNull);
@@ -120,12 +120,12 @@ namespace XY.CO2NET.Helpers
         /// <param name="ignoreNulls">全局空值忽略开关；为 false 时，成员上的 IgnoreNullAttribute 以及名称或类型规则仍可要求忽略空值。</param>
         /// <param name="propertiesToIgnoreNull">按反射成员名称匹配的空值忽略名单（不是重命名后的 JSON 名称）</param>
         /// <param name="typesToIgnoreNull">未定义 net48 编译符号时，按 JSON 属性的 PropertyType 精确匹配空值忽略规则；不是按所属对象类型匹配。net48 的 CreateProperty 分支不使用此类型规则。</param>
-        /// <remarks>直接调用此构造函数时，两个名单应传入非 null 集合；本构造函数不补建集合，后续解析会调用它们的 Contains。</remarks>
+        /// <remarks>省略名称或类型名单时按空集合处理。</remarks>
         public JsonContractResolver(bool ignoreNulls = false, List<string> propertiesToIgnoreNull = null, List<Type> typesToIgnoreNull = null)
         {
             IgnoreNulls = ignoreNulls;
-            PropertiesToIgnoreNull = propertiesToIgnoreNull;
-            TypesToIgnoreNull = typesToIgnoreNull;
+            PropertiesToIgnoreNull = propertiesToIgnoreNull ?? new List<string>();
+            TypesToIgnoreNull = typesToIgnoreNull ?? new List<Type>();
         }
 
         protected override IList<JsonProperty> CreateProperties(Type type, MemberSerialization memberSerialization)
@@ -185,40 +185,20 @@ namespace XY.CO2NET.Helpers
                 property.NullValueHandling = NullValueHandling.Ignore;
             }
 
-            //此分支按 JSON 属性的值类型匹配，并设置非 null 值才序列化的判断。
+            // 由序列化器处理空值，避免重复读取属性或覆盖已有的 ShouldSerialize。
             if (TypesToIgnoreNull.Contains(property.PropertyType))
             {
-                //Console.WriteLine("忽略null值：" + property.PropertyType);
-                property.NullValueHandling = NullValueHandling.Ignore;//设置空值忽略，并在下方补充 ShouldSerialize。
-                var t = member.DeclaringType;
-                property.ShouldSerialize = instance =>
-                {
-                    try
-                    {
-                        var value = (member as PropertyInfo).GetValue(instance, null);
-                        return value != null;
-                    }
-                    catch (Exception ex)
-                    {
-                        Trace.XYTrace.BaseExceptionLog(new Exceptions.BaseException(ex.Message, ex));
-                        return true;
-                    }
-                };
+                property.NullValueHandling = NullValueHandling.Ignore;
             }
 
-            //IgnoreValue 在此分支设置 ShouldSerialize，会覆盖前面的类型规则所设置的判断。
-            var ignoreValueAttribute = typeof(JsonSetting.IgnoreValueAttribute);
-            var ignoreValue = customAttributes.FirstOrDefault(o => o.GetType() == ignoreValueAttribute);
+            // 字段与属性统一经 ValueProvider 读取，null 也可以参与忽略值比较。
+            var ignoreValue = customAttributes.OfType<JsonSetting.IgnoreValueAttribute>().FirstOrDefault();
             if (ignoreValue != null)
             {
-                //property.DefaultValueHandling = DefaultValueHandling.Ignore;
-                var t = member.DeclaringType;
-
+                var previous = property.ShouldSerialize;
                 property.ShouldSerialize = instance =>
-                {
-                    var value = (member as PropertyInfo).GetValue(instance, null);
-                    return !value.Equals((ignoreValue as JsonSetting.IgnoreValueAttribute).Value);
-                };
+                    (previous == null || previous(instance)) &&
+                    !Equals(property.ValueProvider.GetValue(instance), ignoreValue.Value);
             }
 
             //枚举序列化

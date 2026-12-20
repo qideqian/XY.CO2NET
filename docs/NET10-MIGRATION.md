@@ -9,15 +9,15 @@
 - `net6.0`
 - `net10.0`
 
-本次已统一为“按 TFM 分层”的包策略：
+核心包 `XY.CO2NET` 按目标框架选择直接引用的 `Microsoft.Extensions.*` 版本。
 
-- **Legacy 层（`netstandard2.0`）**：`Microsoft.Extensions.* = 6.0.0`
-- **Modern 层（`NET48` / `net6.0` / `net10.0`）**：`Microsoft.Extensions.* = 8.0.0`
+| 目标框架 | 直接引用版本 |
+| --- | --- |
+| `netstandard2.0` | `6.0.0` |
+| `net6.0` | `8.0.0` |
+| `net48`、`net10.0` | `10.0.0` |
 
-说明：
-
-- 这样可兼顾旧 TFM 的稳定性与新 TFM 的 API 兼容能力。
-- 若后续准备完全对齐 .NET 10 生态，可将 Modern 层再提升到 `10.x`，建议分支验证后再合并。
+扩展包各自遵循其项目文件与 `Directory.Packages.props`。升级前请核对[兼容性检查和升级注意事项](COMPATIBILITY-REVIEW.md)，尤其是 .NET Framework 的条件编译差异。
 
 ## 2. 已进入“兼容模式”的 API（保留但不推荐）
 

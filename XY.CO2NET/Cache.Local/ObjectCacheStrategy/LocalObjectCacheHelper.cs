@@ -25,32 +25,31 @@ namespace XY.CO2NET.Cache
             LocalObjectCache = System.Web.HttpRuntime.Cache;
         }
 #else
-        private static IMemoryCache _localObjectCache;
+        private static readonly object InitializationLock = new object();
+        private static volatile IMemoryCache _localObjectCache;
 
         /// <summary>
-        /// 所有数据集合的列表
+        /// 首次使用时解析进程内缓存。初始化失败后允许调用方补齐服务再试。
         /// </summary>
         public static IMemoryCache LocalObjectCache
         {
             get
             {
-                if (_localObjectCache == null)
+                if (_localObjectCache != null) return _localObjectCache;
+                lock (InitializationLock)
                 {
-
-                    if (_localObjectCache == null)
+                    if (_localObjectCache != null) return _localObjectCache;
+                    try
                     {
-                        try
-                        {
-                            var serviceProvider = XYDI.GetServiceProvider();
-                            _localObjectCache = serviceProvider.GetService<IMemoryCache>();
-                        }
-                        catch
-                        {
-                            throw new CacheException("IMemoryCache 依赖注入未设置！请在 Startup.cs 中或其调用的函数执行了 LocalObjectCacheStrategy.GenerateMemoryCache() 方法！");
-                        }
+                        _localObjectCache = XYDI.GetServiceProvider().GetRequiredService<IMemoryCache>();
+                        return _localObjectCache;
+                    }
+                    catch (Exception ex)
+                    {
+                        // 日志写入也依赖缓存锁，初始化失败时不要递归排入日志队列。
+                        throw new CacheException("无法初始化本地缓存，请在首次使用前调用 services.AddMemoryCache() 和 services.AddXYGlobalServices(configuration)。", ex, logged: true);
                     }
                 }
-                return _localObjectCache;
             }
         }
 

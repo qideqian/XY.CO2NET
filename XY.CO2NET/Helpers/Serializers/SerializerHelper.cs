@@ -53,13 +53,11 @@ namespace XY.CO2NET.Helpers
         /// <returns></returns>
         public static string EncodeUnicode(string str)
         {
-            char[] charbuffers = str.ToCharArray();
-            byte[] buffer;
             StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < charbuffers.Length; i++)
+            // 逐个写出 UTF-16 码元，避免单独编码高低代理项时被替换成 U+FFFD。
+            foreach (char value in str)
             {
-                buffer = System.Text.Encoding.Unicode.GetBytes(charbuffers[i].ToString());
-                sb.Append(String.Format("\\u{0:X2}{1:X2}", buffer[1], buffer[0]));
+                sb.Append("\\u").Append(((int)value).ToString("X4"));
             }
             return sb.ToString();
         }

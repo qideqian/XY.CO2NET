@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.SemanticKernel;
 using Microsoft.SemanticKernel.ChatCompletion;
@@ -6,6 +7,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using System.Threading;
 using System.Threading.Tasks;
 using XY.AI.SemanticKernel.StructuredData;
@@ -47,7 +49,7 @@ namespace XY.AI.SemanticKernel
         /// <param name="prompt">用于指导模型提取结构化信息的提示词。</param>
         /// <param name="executionSettings">模型执行设置，例如温度、最大 Token 等。</param>
         /// <param name="cancellationToken">取消令牌。</param>
-        /// <returns>反序列化后的目标对象；当模型返回空内容或无法映射时可能为 null。</returns>
+        /// <returns>反序列化后的目标对象。响应文本为空或 JSON 值为 null 时返回 null。</returns>
         /// <exception cref="ArgumentException">当 <paramref name="text" /> 或 <paramref name="prompt" /> 为空时抛出。</exception>
         /// <exception cref="OperationCanceledException">当请求被取消时抛出。</exception>
         /// <exception cref="InvalidOperationException">当未注册聊天服务或模型返回内容无法反序列化时抛出。</exception>
@@ -57,7 +59,7 @@ namespace XY.AI.SemanticKernel
         public async Task<T?> ExtractDataAsync<T>(
             string text,
             string prompt,
-            PromptExecutionSettings executionSettings = null,
+            PromptExecutionSettings? executionSettings = null,
             CancellationToken cancellationToken = default) where T : class, new()
         {
             if (string.IsNullOrWhiteSpace(text))
@@ -72,11 +74,7 @@ namespace XY.AI.SemanticKernel
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            var chatService = _kernel.Services.GetService(typeof(IChatCompletionService)) as IChatCompletionService;
-            if (chatService == null)
-            {
-                throw new InvalidOperationException("未找到 IChatCompletionService。请先在 Kernel 中注册聊天模型服务。\n例如：builder.AddOpenAIChatCompletion(...) 或 builder.AddAzureOpenAIChatCompletion(...)");
-            }
+            var chatService = ResolveChatService(executionSettings?.ServiceId);
 
             var chatHistory = new ChatHistory();
             if (!string.IsNullOrWhiteSpace(_options.SystemPrompt))
@@ -88,6 +86,11 @@ namespace XY.AI.SemanticKernel
 
             var message = await chatService.GetChatMessageContentAsync(chatHistory, executionSettings, _kernel, cancellationToken).ConfigureAwait(false);
             var cleanResponse = CleanAiResponse(message?.Content);
+            if (cleanResponse.Length == 0)
+            {
+                return null;
+            }
+
             var serializerOptions = CreateSerializerOptions();
 
             try
@@ -117,6 +120,20 @@ namespace XY.AI.SemanticKernel
             }
         }
 
+        /// <summary>按调用方指定的服务标识查找聊天模型，未指定时沿用无名默认服务。</summary>
+        private IChatCompletionService ResolveChatService(string? serviceId)
+        {
+            if (string.IsNullOrWhiteSpace(serviceId) || serviceId == PromptExecutionSettings.DefaultServiceId)
+            {
+                return _kernel.Services.GetService<IChatCompletionService>()
+                    ?? throw new InvalidOperationException("未找到 IChatCompletionService。请先在 Kernel 中注册聊天模型服务。\n例如：builder.AddOpenAIChatCompletion(...) 或 builder.AddAzureOpenAIChatCompletion(...)");
+            }
+
+            return _kernel.Services.GetKeyedService<IChatCompletionService>(serviceId)
+                ?? throw new InvalidOperationException($"未找到服务标识为 '{serviceId}' 的 IChatCompletionService。请检查已注册的 ServiceId。");
+        }
+
+        /// <summary>按字段大小写设置和可空日期约定配置 JSON 反序列化。</summary>
         private JsonSerializerOptions CreateSerializerOptions()
         {
             var options = new JsonSerializerOptions
@@ -135,10 +152,10 @@ namespace XY.AI.SemanticKernel
         /// <param name="text">待分析的原始文本。</param>
         /// <param name="executionSettings">模型执行设置，例如温度、最大 Token 等。</param>
         /// <param name="cancellationToken">取消令牌。</param>
-        /// <returns>反序列化后的目标对象；当模型返回空内容或无法映射时可能为 null。</returns>
+        /// <returns>反序列化后的目标对象。响应文本为空或 JSON 值为 null 时返回 null。</returns>
         public Task<T?> ExtractDataAsync<T>(
             string text,
-            PromptExecutionSettings executionSettings = null,
+            PromptExecutionSettings? executionSettings = null,
             CancellationToken cancellationToken = default) where T : class, new()
         {
             var defaultPrompt = GenerateDefaultPrompt<T>();
@@ -153,11 +170,11 @@ namespace XY.AI.SemanticKernel
         /// <remarks>
         /// 支持移除 <c>```json</c> 与 <c>```</c> 包裹标记。
         /// </remarks>
-        private static string CleanAiResponse(string responseText)
+        private static string CleanAiResponse(string? responseText)
         {
-            if (string.IsNullOrWhiteSpace(responseText))
+            if (responseText == null)
             {
-                return responseText;
+                return string.Empty;
             }
 
             responseText = responseText.Trim();
@@ -189,10 +206,26 @@ namespace XY.AI.SemanticKernel
         /// </remarks>
         private static string GenerateDefaultPrompt<T>() where T : class, new()
         {
-            var properties = typeof(T).GetProperties();
-            var propertyDescriptions = string.Join(", ", properties.Select(p => $"{p.Name} ({p.PropertyType.Name})"));
+            var typeInfo = JsonSerializerOptions.Default.GetTypeInfo(typeof(T));
+            var isArray = typeInfo.Kind == JsonTypeInfoKind.Enumerable;
+            if (isArray && typeInfo.ElementType is Type elementType)
+            {
+                typeInfo = JsonSerializerOptions.Default.GetTypeInfo(elementType);
+            }
 
-            return $"请根据输入文本提取关键信息，并仅返回纯 JSON。JSON 结构必须严格匹配类型 {typeof(T).Name} 的属性：{propertyDescriptions}。如果无法提取，请返回空对象 {{}}。";
+            var propertyDescriptions = string.Join(", ", typeInfo.Properties
+                .Where(p => p.Set != null && !p.IsExtensionData)
+                .Select(p => $"{p.Name} ({p.PropertyType.Name})"));
+            var structure = propertyDescriptions.Length == 0
+                ? typeInfo.Type.Name
+                : $"{typeInfo.Type.Name} 的属性：{propertyDescriptions}";
+
+            if (isArray)
+            {
+                return $"请根据输入文本提取关键信息，并仅返回纯 JSON 数组。数组元素必须严格匹配类型 {structure}。如果无法提取，请返回空数组 []。";
+            }
+
+            return $"请根据输入文本提取关键信息，并仅返回纯 JSON。JSON 结构必须严格匹配类型 {structure}。如果无法提取，请返回空对象 {{}}。";
         }
 
         private sealed class NullableDateTimeEmptyStringJsonConverter : JsonConverter<DateTime?>

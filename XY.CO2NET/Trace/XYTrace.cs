@@ -2,7 +2,6 @@
 using System.IO;
 using XY.CO2NET.Cache;
 using XY.CO2NET.Exceptions;
-using XY.CO2NET.Helpers;
 using XY.CO2NET.MessageQueue;
 
 namespace XY.CO2NET.Trace
@@ -23,7 +22,7 @@ namespace XY.CO2NET.Trace
         public static Action<BaseException> OnBaseExceptionFunc;
 
         /// <summary>
-        /// 执行所有日志记录操作时执行的任务（发生在记录日志之后）
+        /// 日志写入尝试结束后执行的回调，不代表写入一定成功。
         /// </summary>
         public static Action OnLogFunc;
 
@@ -33,104 +32,72 @@ namespace XY.CO2NET.Trace
         public static bool RecordAPMLog { get; set; } = false;
 
         /// <summary>
-        /// 是否自动解锁可能发生的日志文件被占用情况，如果为 true，则启用（触发时会立即进行 GC 操作，消耗部分系统资源，一般不会影响系统整体性能），如果为 false，则在文件使用冲突发生时抛出异常，放弃日志写入。
-        /// （注意：如果多个站点或应用程序使用相同的日志文件目录，请务必开启此项）
+        /// 追加日志时如遇文件占用，是否间隔 100 毫秒重试打开，最多尝试 3 次。
         /// </summary>
         public static bool AutoUnlockLogFile { get; set; } = true;
 
         #region 私有方法
 
-        /// <summary>
-        /// XY.Weixin全局统一的缓存策略
-        /// </summary>
-        private static IBaseObjectCacheStrategy Cache
+        /// <summary>保持原有回调类型，让队列在日志操作结束后再标记完成。</summary>
+        protected static Action<string> _queue = WriteLog;
+
+        /// <summary>将日志追加到当日文件。写日志自身失败时不能再向同一队列记录异常。</summary>
+        private static void WriteLog(string logStr)
         {
-            get
+            try
             {
-                //使用工厂模式或者配置进行动态加载
-                return CacheStrategyFactory.GetObjectCacheStrategyInstance();
+                using var cacheLock = AcquireLogLock();
+                var logDir = Path.Combine(Config.RootDictionaryPath, "App_Data", "XYTraceLog");
+                Directory.CreateDirectory(logDir);
+                var logFile = Path.Combine(logDir, $"XYTrace-{SystemTime.Now:yyyyMMdd}.log");
+                using var stream = OpenLogFile(logFile);
+                using var writer = new StreamWriter(stream);
+                writer.Write(logStr);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"日志写入失败：{ex.Message}");
+            }
+
+            try
+            {
+                OnLogFunc?.Invoke();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"日志回调失败：{ex.Message}");
             }
         }
 
-        /// <summary>
-        /// 队列执行逻辑
-        /// </summary>
-        protected static Action<string> _queue = async (logStr) =>
+        /// <summary>沿用已配置的缓存锁。尚未配置本地缓存时由队列和文件独占写入协调。</summary>
+        private static ICacheLock AcquireLogLock()
         {
-            using (await Cache.BeginCacheLockAsync(LockName, "").ConfigureAwait(false))
+            try
             {
-                string logDir;
-                logDir = Path.Combine(Config.RootDictionaryPath, "App_Data", "XYTraceLog");
-                if (!Directory.Exists(logDir))
-                {
-                    Directory.CreateDirectory(logDir);
-                }
+                return CacheStrategyFactory.GetObjectCacheStrategyInstance().BeginCacheLock(LockName, "");
+            }
+            catch (CacheException)
+            {
+                return null;
+            }
+        }
 
-                string logFile = Path.Combine(logDir, string.Format("XYTrace-{0}.log", SystemTime.Now.ToString("yyyyMMdd")));
-
-                //判断文件被占用情况
-                if (AutoUnlockLogFile)
-                {
-                    const int maxRetryTimes = 3;//最大重试次数
-                    const int retryDelayTimeMillinSeconds = 100;//每次重试后等待的时间（毫秒）
-
-                    //立即进行回收
-                    for (int i = 0; i < maxRetryTimes; i++)
-                    {
-                        if (FileHelper.FileInUse(logFile))
-                        {
-                            //说明：
-                            //1、回收文件占用的方法有许多方案，以下两行 GC 命令同时使用的参考见：https://stackoverflow.com/questions/4128211/system-io-ioexception-the-process-cannot-access-the-file-file-name
-                            //2、针对 .NET Core 如果有更好的差异化的方法，欢迎 PR：https://github.com/JeffreySu/WeiXinMPSDK。
-                            GC.Collect();
-                            GC.WaitForPendingFinalizers();
-
-                            var dt = SystemTime.Now;
-                            if (i < maxRetryTimes - 1)
-                            {
-                                while (SystemTime.NowDiff(dt).TotalMilliseconds < retryDelayTimeMillinSeconds)
-                                {
-                                    //如果不是最后一次尝试，则等待一段时间再进入下一步
-                                }
-                            }
-                        }
-                        else
-                        {
-                            break;
-                        }
-                    }
-                }
-
+        /// <summary>只重试打开文件，不重复写入已部分落盘的内容。</summary>
+        private static FileStream OpenLogFile(string path)
+        {
+            var attempts = AutoUnlockLogFile ? 3 : 1;
+            for (int attempt = 1; ; attempt++)
+            {
                 try
                 {
-                    using (var fs = new FileStream(logFile, FileMode.OpenOrCreate))
-                    {
-                        using (var sw = new StreamWriter(fs))
-                        {
-                            fs.Seek(0, SeekOrigin.End);
-                            await sw.WriteAsync(logStr);
-                            await sw.FlushAsync();
-                        }
-                    }
+                    return new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read);
                 }
-                catch (Exception)
+                catch (IOException) when (attempt < attempts)
                 {
-                    //写入失败
-                    //throw;
-                }
-
-                if (OnLogFunc != null)
-                {
-                    try
-                    {
-                        OnLogFunc();
-                    }
-                    catch
-                    {
-                    }
+                    System.Threading.Thread.Sleep(100);
                 }
             }
-        };
+        }
 
         /// <summary>
         /// 结束日志记录
@@ -140,7 +107,8 @@ namespace XY.CO2NET.Trace
         {
             var logStr = traceItem.GetFullLog();
             XYMessageQueue messageQueue = new XYMessageQueue();
-            var key = $"{SystemTime.Now.Ticks}{traceItem.ThreadId}{logStr.Length}";//确保全局唯一
+            // 同一线程在相同时钟刻度内可能连续产生多条等长日志。
+            var key = Guid.NewGuid().ToString("N");
             messageQueue.Add(key, () => _queue(logStr));
         };
 

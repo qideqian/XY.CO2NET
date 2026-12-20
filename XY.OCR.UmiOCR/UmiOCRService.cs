@@ -117,6 +117,12 @@ namespace XY.OCR.UmiOCR
                 throw new InvalidOperationException("Umi-OCR 文档接口地址未配置。请设置 XYUmiOCR:DocUrl。 ");
             }
 
+            if (_options.PollingIntervalMilliseconds < 0)
+            {
+                throw new InvalidOperationException("Umi-OCR 文档轮询间隔不能为负数。");
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
             string taskId = await UploadPdfAndGetTaskIdAsync(pdfBytes, fileName, contentType, cancellationToken).ConfigureAwait(false);
 
             try
@@ -133,10 +139,29 @@ namespace XY.OCR.UmiOCR
             }
             finally
             {
-                _ = _httpClient.DeleteAsync($"{_options.DocUrl.TrimEnd('/')}/task/{taskId}", cancellationToken);
+                await TryDeletePdfTaskAsync(taskId).ConfigureAwait(false);
             }
         }
 
+        /// <summary>
+        /// 即使调用方已经取消，也用独立的短超时清理已上传的任务；清理失败时保留原识别结果或异常。
+        /// </summary>
+        private async Task TryDeletePdfTaskAsync(string taskId)
+        {
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                using var response = await _httpClient
+                    .DeleteAsync($"{_options.DocUrl.TrimEnd('/')}/task/{taskId}", timeout.Token)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is HttpRequestException || ex is OperationCanceledException || ex is ObjectDisposedException)
+            {
+                // 网络异常、清理超时或客户端已释放均不影响识别结果。
+            }
+        }
+
+        /// <summary>上传文档并取得后续轮询和清理所需的任务编号。</summary>
         private async Task<string> UploadPdfAndGetTaskIdAsync(
             byte[] pdfBytes,
             string fileName,
@@ -166,6 +191,7 @@ namespace XY.OCR.UmiOCR
             return taskIdElement.GetString()!;
         }
 
+        /// <summary>按配置轮询任务，直至识别完成或超过尝试次数。</summary>
         private async Task WaitUntilPdfTaskSuccessAsync(string taskId, CancellationToken cancellationToken)
         {
             var attempt = 0;
@@ -203,6 +229,7 @@ namespace XY.OCR.UmiOCR
             throw new TimeoutException($"Umi-OCR 文档识别超时，taskId: {taskId}");
         }
 
+        /// <summary>查询已完成任务的文本结果下载地址。</summary>
         private async Task<string> GetDownloadUrlAsync(string taskId, CancellationToken cancellationToken)
         {
             using var downloadLinkResponse = await _httpClient
@@ -222,6 +249,7 @@ namespace XY.OCR.UmiOCR
             return downloadUrlElement.GetString()!;
         }
 
+        /// <summary>各页坐标独立，先合并页内文本，再按响应中的页序拼接非空页。</summary>
         private static string MergeOcrText(JsonElement ocrResult, double lineMergeThreshold)
         {
             if (!ocrResult.TryGetProperty("pages", out var pages) || pages.ValueKind != JsonValueKind.Array)
@@ -229,32 +257,13 @@ namespace XY.OCR.UmiOCR
                 return string.Empty;
             }
 
-            var allBlocks = new List<(double y, string text)>();
-
-            foreach (var page in pages.EnumerateArray())
-            {
-                if (!page.TryGetProperty("blocks", out var blocks) || blocks.ValueKind != JsonValueKind.Array)
-                {
-                    continue;
-                }
-
-                foreach (var block in blocks.EnumerateArray())
-                {
-                    if (!TryGetYFromBbox(block, out var y))
-                    {
-                        continue;
-                    }
-
-                    var text = block.TryGetProperty("text", out var textElement)
-                        ? textElement.GetString() ?? string.Empty
-                        : string.Empty;
-                    allBlocks.Add((y, text));
-                }
-            }
-
-            return MergeByY(allBlocks, lineMergeThreshold);
+            var pageTexts = pages.EnumerateArray()
+                .Select(page => MergeOcrTextForSinglePage(page, lineMergeThreshold))
+                .Where(text => text.Length > 0);
+            return string.Join(Environment.NewLine, pageTexts);
         }
 
+        /// <summary>从单页提取有坐标的文本块，并按纵坐标合并。</summary>
         private static string MergeOcrTextForSinglePage(JsonElement page, double lineMergeThreshold)
         {
             var allBlocks = new List<(double y, string text)>();
@@ -301,12 +310,12 @@ namespace XY.OCR.UmiOCR
                 return string.Empty;
             }
 
-            allBlocks.Sort((a, b) => a.y.CompareTo(b.y));
             var lines = new List<string>();
             var currentY = double.NaN;
             var currentLine = new StringBuilder();
 
-            foreach (var (y, text) in allBlocks)
+            // 相同纵坐标的文本块保留识别引擎提供的先后顺序。
+            foreach (var (y, text) in allBlocks.OrderBy(block => block.y))
             {
                 if (double.IsNaN(currentY) || Math.Abs(y - currentY) > lineMergeThreshold)
                 {

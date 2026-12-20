@@ -5,31 +5,46 @@
 本 README 聚焦 `XY.CO2NET` 基础类库本身的使用方式。
 
 > ### _本地缓存使用_
-#### 缓存注册（不注册默认使用本地缓存）
+#### 缓存注册
+
+默认策略使用本地缓存。宿主需引用 `Microsoft.Extensions.Caching.Memory` 或相应的共享框架，并在首次访问缓存前完成注册。当前构建的 `net48` 目标同样使用 `IMemoryCache`。
+
+```csharp
+using Microsoft.Extensions.DependencyInjection;
+using XY.CO2NET.RegisterServices;
+
+services.AddMemoryCache();
+services.AddXYGlobalServices(configuration);
 ```
-//注册Redis缓存
-XY.CO2NET.Cache.Redis.Register.SetConfigurationOption('Cache_Redis_Configuration');
+
+如果需要使用 Redis，引用扩展包后选择对应的策略。
+
+```csharp
+XY.CO2NET.Cache.Redis.Register.SetConfigurationOption(redisConfigurationString);
 XY.CO2NET.Cache.Redis.Register.UseKeyValueRedisNow();
 ```
 ##### 基本使用
+```csharp
+var cache = XY.CO2NET.Cache.CacheStrategyFactory.GetObjectCacheStrategyInstance();
+cache.Set("key", "示例");
+var value = cache.Get<string>("key");
 ```
-var cache = CacheStrategyFactory.GetObjectCacheStrategyInstance();//获取缓存策略
-cache.Set("key", Value);//设定值
-cache.Get<T>("key");//获取值
-```
-方法缓存参考接口：`public static T GetMethodCache<T>(string cacheKey, Func<T> func, int timeoutSeconds) where T : class`
 ***
 
 > 缓存锁的使用
-```
-using (await Cache.BeginCacheLockAsync("Key", "").ConfigureAwait(false))
+```csharp
+using (var handle = await cache.BeginCacheLockAsync("Key", "").ConfigureAwait(false))
 {
+    if (handle.LockSuccessful)
+    {
+        // 在此处理需要互斥的操作。
+    }
 }
 ```
 ***
 > XYMessageQueue消息队列使用
 
-启动线程消费队列`XYMessageQueue.OperateQueue();`
+`XYMessageQueue.OperateQueue()` 在当前线程处理队列。调用 `ThreadUtility.Register()` 可启动后台轮询。相同键按大小写不敏感的方式合并，返回首个待处理任务，便于查询完成状态。
 
 ```
 XYMessageQueue messageQueue = new XYMessageQueue();
@@ -39,12 +54,12 @@ messageQueue.Add("key", () => action());
 > 日志使用
 ```
 XY.CO2NET.Trace.XYTrace.Log("MSG");
-XY.CO2NET.Trace.XYTrace.XXXLog("MSG");
+XY.CO2NET.Trace.XYTrace.SendCustomLog("业务", "MSG");
 ```
 ***
 > 线程使用
 
-可通过将需要运行的后台线程方法添加到静态属性`ThreadUtility.AsynThreadCollection`然后通过`ThreadUtility.Register();`启动
+将未启动的线程放入 `ThreadUtility.AsynThreadCollection` 后调用 `ThreadUtility.Register()`。同名的 `XYMessageQueue` 线程由调用方提供时会保留。已启动或已结束的线程不会重复启动。
 
 > 各项初始化配置
 

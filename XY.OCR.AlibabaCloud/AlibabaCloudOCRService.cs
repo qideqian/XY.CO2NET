@@ -4,6 +4,7 @@ using AlibabaCloud.SDK.Ocr_api20210707.Models;
 using Microsoft.Extensions.Options;
 using System;
 using System.IO;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -47,9 +48,10 @@ namespace XY.OCR.AlibabaCloud
 
             cancellationToken.ThrowIfCancellationRequested();
 
+            using var imageStream = new MemoryStream(imageBytes);
             var request = new RecognizeGeneralRequest
             {
-                Body = new MemoryStream(imageBytes)
+                Body = imageStream
             };
 
             var response = await _client.RecognizeGeneralAsync(request).ConfigureAwait(false);
@@ -111,9 +113,10 @@ namespace XY.OCR.AlibabaCloud
             }
         }
 
-        private static string ExtractText(string data)
+        /// <summary>优先使用整段文本，再按顺序拼接有效的分词结果；无法识别的格式保留原始数据。</summary>
+        private static string ExtractText(string? data)
         {
-            if (string.IsNullOrWhiteSpace(data))
+            if (data == null || string.IsNullOrWhiteSpace(data))
             {
                 return string.Empty;
             }
@@ -123,7 +126,13 @@ namespace XY.OCR.AlibabaCloud
                 using var document = JsonDocument.Parse(data);
                 var root = document.RootElement;
 
-                if (root.TryGetProperty("content", out var contentElement))
+                if (root.ValueKind != JsonValueKind.Object)
+                {
+                    return data;
+                }
+
+                if (root.TryGetProperty("content", out var contentElement)
+                    && contentElement.ValueKind == JsonValueKind.String)
                 {
                     return contentElement.GetString() ?? string.Empty;
                 }
@@ -131,16 +140,23 @@ namespace XY.OCR.AlibabaCloud
                 if (root.TryGetProperty("prism_wordsInfo", out var wordsInfo)
                     && wordsInfo.ValueKind == JsonValueKind.Array)
                 {
-                    var lines = string.Empty;
+                    var lines = new StringBuilder();
                     foreach (var item in wordsInfo.EnumerateArray())
                     {
-                        if (item.TryGetProperty("word", out var wordElement))
+                        if (item.ValueKind == JsonValueKind.Object
+                            && item.TryGetProperty("word", out var wordElement)
+                            && wordElement.ValueKind == JsonValueKind.String)
                         {
-                            lines += (wordElement.GetString() ?? string.Empty) + Environment.NewLine;
+                            lines.AppendLine(wordElement.GetString());
                         }
                     }
 
-                    return lines.Trim();
+                    return lines.ToString().Trim();
+                }
+
+                if (contentElement.ValueKind == JsonValueKind.Null)
+                {
+                    return string.Empty;
                 }
             }
             catch (JsonException)

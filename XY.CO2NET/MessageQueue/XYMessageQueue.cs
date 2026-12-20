@@ -1,5 +1,7 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using XY.CO2NET.Trace;
 
 namespace XY.CO2NET.MessageQueue
@@ -40,17 +42,18 @@ namespace XY.CO2NET.MessageQueue
         }
 
         /// <summary>
-        /// 操作队列
+        /// 按入队时间执行任务，回调中再次请求处理时交由当前循环继续消费。
         /// </summary>
         public static void OperateQueue()
         {
+            if (Monitor.IsEntered(FlushCacheLock)) return;
             lock (FlushCacheLock)
             {
-                var mq = new XYMessageQueue();
-                var key = mq.GetCurrentKey(); //获取最新的Key
-                while (!string.IsNullOrEmpty(key))
+                while (true)
                 {
-                    var mqItem = mq.GetItem(key); //获取任务项
+                    var entry = GetCurrentEntry();
+                    var mqItem = entry.Value;
+                    if (mqItem == null) return;
                     try
                     {
                         mqItem.Action(); //执行
@@ -59,10 +62,25 @@ namespace XY.CO2NET.MessageQueue
                     {
                         XYTrace.Log($"OperationQueue列队操作失败，异常：{ex.Message}\r\n内部异常：{ex.InnerException}\r\n堆栈信息：{ex.StackTrace}");
                     }
-                    mqItem.Completed = true;//调整执行状态
-                    mq.Remove(key, out XYMessageQueueItem value); //清除
-                    key = mq.GetCurrentKey(); //获取最新的Key
+                    finally
+                    {
+                        lock (MessageQueueSyncLock)
+                        {
+                            mqItem.Completed = true;
+                            // 回调可能已移除旧项并重新入队，仅当键和值仍匹配时才删除。
+                            ((ICollection<KeyValuePair<string, XYMessageQueueItem>>)MessageQueueDictionary).Remove(entry);
+                        }
+                    }
                 }
+            }
+        }
+
+        /// <summary>一次选出最早的键值对，避免分两次取键、取值之间队列发生变化。</summary>
+        private static KeyValuePair<string, XYMessageQueueItem> GetCurrentEntry()
+        {
+            lock (MessageQueueSyncLock)
+            {
+                return MessageQueueDictionary.OrderBy(entry => entry.Value.AddTime).FirstOrDefault();
             }
         }
 
@@ -72,16 +90,7 @@ namespace XY.CO2NET.MessageQueue
         /// <returns></returns>
         public string GetCurrentKey()
         {
-            lock (MessageQueueSyncLock)
-            {
-                //不直接使用 Key 是因为 Key 的顺序是不确定的
-                var value = MessageQueueDictionary.Values.OrderBy(z => z.AddTime).FirstOrDefault();
-                if (value == null)
-                {
-                    return null;
-                }
-                return value.Key;
-            }
+            return GetCurrentEntry().Key;
         }
 
         /// <summary>
@@ -93,11 +102,8 @@ namespace XY.CO2NET.MessageQueue
         {
             lock (MessageQueueSyncLock)
             {
-                if (MessageQueueDictionary.ContainsKey(key))
-                {
-                    return MessageQueueDictionary[key];
-                }
-                return null;
+                MessageQueueDictionary.TryGetValue(key, out var item);
+                return item;
             }
         }
 
@@ -106,13 +112,12 @@ namespace XY.CO2NET.MessageQueue
         /// </summary>
         /// <param name="key"></param>
         /// <param name="action"></param>
+        /// <returns>实际入队的任务。同一键尚未处理完时返回原任务，保留首次回调。</returns>
         public XYMessageQueueItem Add(string key, Action action)
         {
             lock (MessageQueueSyncLock)
             {
-                var mqItem = new XYMessageQueueItem(key, action);
-                MessageQueueDictionary.TryAdd(key, mqItem);
-                return mqItem;
+                return MessageQueueDictionary.GetOrAdd(key, k => new XYMessageQueueItem(k, action));
             }
         }
 

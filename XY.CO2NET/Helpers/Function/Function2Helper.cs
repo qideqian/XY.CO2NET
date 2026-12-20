@@ -29,23 +29,22 @@ namespace XY.CO2NET.Helpers
         /// <param name="action">要防抖的方法</param>
         public void DebounceByTimer(int millisecondsDelay, Action action)
         {
+            var next = new Timer(millisecondsDelay) { AutoReset = false };
+            next.Elapsed += (sender, args) =>
+            {
+                lock (lock_o)
+                {
+                    if (timer != next) return;
+                    timer = null;
+                    next.Dispose();
+                }
+                action();
+            };
             lock (lock_o)
             {
-                if (timer == null)
-                {
-                    timer = new Timer(millisecondsDelay);
-                    timer.AutoReset = false;
-                    timer.Elapsed += (o, e) =>
-                    {
-                        action();// 如果action执行耗时较久是否提到timer清空之前？
-                        timer.Stop();
-                        timer.Close();
-                        timer = null;
-                        //action();// 如果action执行耗时较久是否提到timer清空之前？
-                    };
-                }
-                timer.Stop();
-                timer.Start();
+                timer?.Dispose();
+                timer = next;
+                next.Start();
             }
         }
 
@@ -98,16 +97,19 @@ namespace XY.CO2NET.Helpers
         /// <param name="action">要节流的方法</param>
         public void Throttle(int millisecondsDelay, Action action)
         {
+            var slot = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             lock (lock_o)
             {
-                if (task == null)
-                {
-                    action();
-                    var newTask = Task.Delay(millisecondsDelay);
-                    newTask.ContinueWith(_ => task = null);
-                    task = newTask;
-                }
+                if (task != null) return;
+                task = slot.Task;
             }
+            FunctionHelper.RunThrottled(millisecondsDelay, action, slot, () =>
+            {
+                lock (lock_o)
+                {
+                    task = null;
+                }
+            });
         }
     }
 }

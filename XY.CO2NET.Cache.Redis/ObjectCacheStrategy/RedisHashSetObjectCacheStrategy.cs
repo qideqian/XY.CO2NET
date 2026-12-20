@@ -1,7 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading.Tasks;
+using StackExchange.Redis;
 using XY.CO2NET.MessageQueue;
 
 namespace XY.CO2NET.Cache.Redis
@@ -74,6 +74,64 @@ namespace XY.CO2NET.Cache.Redis
             return hashKeyAndField;
         }
 
+        /// <summary>普通键存放在命名空间根哈希，带冒号的键存放在其下的分组哈希。</summary>
+        private (RedisKey Root, RedisValue Pattern) GetHashKeyRange()
+        {
+            var prefix = GetFinalKey("");
+            // Redis 的匹配模式支持通配符，命名空间自身应按字面值匹配。
+            var pattern = prefix.Replace("\\", "\\\\").Replace("*", "\\*")
+                .Replace("?", "\\?").Replace("[", "\\[").Replace("]", "\\]");
+            return (prefix.Substring(0, prefix.Length - 1), pattern + "*");
+        }
+
+        /// <summary>枚举当前命名空间的哈希键，排除同库的普通字符串等类型，并对扫描结果去重。</summary>
+        private IEnumerable<RedisKey> EnumerateHashKeys()
+        {
+            var (root, pattern) = GetHashKeyRange();
+            if (_cacheDatabase.KeyType(root) == RedisType.Hash)
+            {
+                yield return root;
+            }
+
+            var seen = new HashSet<RedisKey>();
+            foreach (var key in GetServer().Keys(database: _cacheDatabase.Database, pattern: pattern))
+            {
+                if (seen.Add(key) && _cacheDatabase.KeyType(key) == RedisType.Hash)
+                {
+                    yield return key;
+                }
+            }
+        }
+
+        /// <summary>异步枚举根哈希和分组哈希，沿用同步方法的类型过滤和去重规则。</summary>
+        private async IAsyncEnumerable<RedisKey> EnumerateHashKeysAsync()
+        {
+            var (root, pattern) = GetHashKeyRange();
+            if (await _cacheDatabase.KeyTypeAsync(root).ConfigureAwait(false) == RedisType.Hash)
+            {
+                yield return root;
+            }
+
+            var seen = new HashSet<RedisKey>();
+            var keys = GetServer().KeysAsync(database: _cacheDatabase.Database, pattern: pattern);
+            await foreach (var key in keys.ConfigureAwait(false))
+            {
+                if (seen.Add(key) && await _cacheDatabase.KeyTypeAsync(key).ConfigureAwait(false) == RedisType.Hash)
+                {
+                    yield return key;
+                }
+            }
+        }
+
+        /// <summary>恢复每个哈希字段对应的完整业务键和反序列化值。</summary>
+        private static void AddEntries(IDictionary<string, object> data, RedisKey key, HashEntry[] entries)
+        {
+            foreach (var entry in entries)
+            {
+                data[key.ToString() + ":" + entry.Name] = entry.Value.ToString().DeserializeFromCache();
+            }
+        }
+
         #region 实现 IBaseObjectCacheStrategy 接口
 
         #region 同步方法
@@ -136,37 +194,25 @@ namespace XY.CO2NET.Cache.Redis
             return default!;
         }
 
-        /// <summary>
-        /// 注意：此方法获取的object为直接储存在缓存中，序列化之后的Value（最多 99999 条）
-        /// </summary>
-        /// <returns></returns>
+        /// <summary>按完整缓存键返回当前命名空间内根哈希和分组哈希的全部字段。</summary>
         public override IDictionary<string, object> GetAll()
         {
-            var keyPrefix = GetFinalKey("");//XY:DefaultCache:前缀的Key（[DefaultCache]可配置）
             var dic = new Dictionary<string, object>();
-
-            var hashKeys = GetServer().Keys(database: _cacheDatabase.Database, pattern: keyPrefix + "*", pageSize: 99999);
-            foreach (var redisKey in hashKeys)
+            foreach (var key in EnumerateHashKeys())
             {
-                var list = _cacheDatabase.HashGetAll(redisKey);
-
-                foreach (var hashEntry in list)
-                {
-                    var fullKey = redisKey.ToString() + ":" + hashEntry.Name;//最完整的finalKey（可用于LocalCache），还原完整Key，格式：[命名空间]:[Key]
-                    dic[fullKey] = hashEntry.Value.ToString().DeserializeFromCache();
-                }
+                AddEntries(dic, key, _cacheDatabase.HashGetAll(key));
             }
             return dic;
         }
 
-        /// <summary>
-        /// 获取所有缓存项计数（最多 99999 条）
-        /// </summary>
-        /// <returns></returns>
+        /// <summary>按哈希字段数量统计缓存项，无需读取和反序列化所有值。</summary>
         public override long GetCount()
         {
-            var keyPattern = GetFinalKey("*");//获取带XY:DefaultCache:前缀的Key（[DefaultCache]
-            var count = GetServer().Keys(database: _cacheDatabase.Database, pattern: keyPattern, pageSize: 99999).Count();
+            long count = 0;
+            foreach (var key in EnumerateHashKeys())
+            {
+                count += _cacheDatabase.HashLength(key);
+            }
             return count;
         }
 
@@ -190,6 +236,7 @@ namespace XY.CO2NET.Cache.Redis
             _cacheDatabase.HashSet(hashKeyAndField.Key, hashKeyAndField.Field, json);
         }
 
+        /// <summary>按普通键或已带命名空间的完整键删除哈希字段。</summary>
         public override void RemoveFromCache(string key, bool isFullKey = false)
         {
             if (string.IsNullOrEmpty(key))
@@ -197,7 +244,7 @@ namespace XY.CO2NET.Cache.Redis
                 return;
             }
 
-            var hashKeyAndField = this.GetHashKeyAndField(key);
+            var hashKeyAndField = this.GetHashKeyAndField(key, isFullKey);
 
             XYMessageQueue.OperateQueue();//延迟缓存立即生效
             _cacheDatabase.HashDelete(hashKeyAndField.Key, hashKeyAndField.Field);//删除项
@@ -269,32 +316,26 @@ namespace XY.CO2NET.Cache.Redis
             return default!;
         }
 
-        /// <summary>
-        /// 注意：此方法获取的object为直接储存在缓存中，序列化之后的Value（最多 99999 条）
-        /// </summary>
-        /// <returns></returns>
+        /// <summary>异步读取当前命名空间的全部哈希字段，返回完整缓存键对应的值。</summary>
         public override async Task<IDictionary<string, object>> GetAllAsync()
         {
-            var keyPrefix = GetFinalKey("");//XY:DefaultCache:前缀的Key（[DefaultCache]可配置）
             var dic = new Dictionary<string, object>();
-
-            var hashKeys = GetServer().Keys(database: _cacheDatabase.Database, pattern: keyPrefix + "*", pageSize: 99999);
-            foreach (var redisKey in hashKeys)
+            await foreach (var key in EnumerateHashKeysAsync().ConfigureAwait(false))
             {
-                var list = await _cacheDatabase.HashGetAllAsync(redisKey).ConfigureAwait(false);
-
-                foreach (var hashEntry in list)
-                {
-                    var fullKey = redisKey.ToString() + ":" + hashEntry.Name;//最完整的finalKey（可用于LocalCache），还原完整Key，格式：[命名空间]:[Key]
-                    dic[fullKey] = hashEntry.Value.ToString().DeserializeFromCache();
-                }
+                AddEntries(dic, key, await _cacheDatabase.HashGetAllAsync(key).ConfigureAwait(false));
             }
             return dic;
         }
 
-        public override Task<long> GetCountAsync()
+        /// <summary>异步统计当前命名空间下各哈希的字段数。</summary>
+        public override async Task<long> GetCountAsync()
         {
-            return Task.Factory.StartNew(() => GetCount());
+            long count = 0;
+            await foreach (var key in EnumerateHashKeysAsync().ConfigureAwait(false))
+            {
+                count += await _cacheDatabase.HashLengthAsync(key).ConfigureAwait(false);
+            }
+            return count;
         }
 
         /// <summary>
@@ -315,13 +356,14 @@ namespace XY.CO2NET.Cache.Redis
             await _cacheDatabase.HashSetAsync(hashKeyAndField.Key, hashKeyAndField.Field, json).ConfigureAwait(false);
         }
 
+        /// <summary>按普通键或已带命名空间的完整键异步删除哈希字段。</summary>
         public override async Task RemoveFromCacheAsync(string key, bool isFullKey = false)
         {
             if (string.IsNullOrEmpty(key))
             {
                 return;
             }
-            var hashKeyAndField = this.GetHashKeyAndField(key);
+            var hashKeyAndField = this.GetHashKeyAndField(key, isFullKey);
             XYMessageQueue.OperateQueue();//延迟缓存立即生效
             await _cacheDatabase.HashDeleteAsync(hashKeyAndField.Key, hashKeyAndField.Field).ConfigureAwait(false);//删除项
         }

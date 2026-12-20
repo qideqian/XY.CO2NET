@@ -17,27 +17,24 @@ namespace XY.CO2NET.Threads
         private static object AsynThreadCollectionLock = new object();
 
         /// <summary>
-        /// 注册线程
+        /// 补齐默认队列线程，并启动预先登记且尚未启动的线程。重复注册时保留已有线程。
         /// </summary>
         public static void Register()
         {
             lock (AsynThreadCollectionLock)
             {
-                if (AsynThreadCollection.Count == 0)
+                const string queueName = "XYMessageQueue";
+                if (!AsynThreadCollection.ContainsKey(queueName))
                 {
-                    //队列线程
-                    {
-                        XYMessageQueueThreadUtility xyMessageQueue = new XYMessageQueueThreadUtility();
-                        Thread xyMessageQueueThread = new Thread(xyMessageQueue.Run) { Name = "XYMessageQueue" };
-                        AsynThreadCollection.Add(xyMessageQueueThread.Name, xyMessageQueueThread);
-                    }
-                    //其它后台线程
+                    var queue = new XYMessageQueueThreadUtility();
+                    AsynThreadCollection.Add(queueName, new Thread(queue.Run) { Name = queueName });
+                }
 
-                    AsynThreadCollection.Values.ToList().ForEach(z =>
-                    {
-                        z.IsBackground = true;
-                        z.Start();
-                    });//全部运行
+                foreach (var thread in AsynThreadCollection.Values.ToArray())
+                {
+                    if ((thread.ThreadState & ThreadState.Unstarted) == 0) continue;
+                    thread.IsBackground = true;
+                    thread.Start();
                 }
             }
         }

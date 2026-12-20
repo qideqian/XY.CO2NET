@@ -150,7 +150,7 @@ namespace XY.AI.SemanticKernel
         /// <param name="services">依赖注入服务集合。</param>
         /// <param name="modelId">OpenAI 聊天模型名称，例如 gpt-4o-mini。</param>
         /// <param name="apiKey">OpenAI API Key。</param>
-        /// <param name="configure">结构化提取服务选项配置委托。</param>
+        /// <param name="configure">可选的结构化提取配置委托，省略或传入 null 时使用默认选项。</param>
         /// <returns>返回同一个 <see cref="IServiceCollection" />，便于链式调用。</returns>
         /// <exception cref="ArgumentNullException">当 <paramref name="services" /> 为 null 时抛出。</exception>
         /// <exception cref="ArgumentException">当 <paramref name="modelId" /> 或 <paramref name="apiKey" /> 为空时抛出。</exception>
@@ -158,7 +158,7 @@ namespace XY.AI.SemanticKernel
             this IServiceCollection services,
             string modelId,
             string apiKey,
-            Action<XYAIStructuredDataOptions> configure = null)
+            Action<XYAIStructuredDataOptions>? configure = null)
         {
             if (services == null)
             {
@@ -232,12 +232,12 @@ namespace XY.AI.SemanticKernel
         /// 注册 AI 结构化数据提取服务。
         /// </summary>
         /// <param name="services">依赖注入服务集合。</param>
-        /// <param name="configure">结构化提取服务选项配置委托。</param>
+        /// <param name="configure">可选的结构化提取配置委托，省略或传入 null 时使用默认选项。</param>
         /// <returns>返回同一个 <see cref="IServiceCollection" />，便于链式调用。</returns>
         /// <exception cref="ArgumentNullException">当 <paramref name="services" /> 为 null 时抛出。</exception>
         public static IServiceCollection AddXYAIStructuredDataExtractor(
             this IServiceCollection services,
-            Action<XYAIStructuredDataOptions> configure = null)
+            Action<XYAIStructuredDataOptions>? configure = null)
         {
             if (services == null)
             {

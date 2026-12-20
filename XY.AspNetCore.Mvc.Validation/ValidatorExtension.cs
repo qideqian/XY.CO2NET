@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -263,6 +264,7 @@ public static class ValidatorExtension
             stopWhileFail);
     }
 
+    /// <summary>校验枚举名称、枚举值或相同底层类型的数值。空值及不匹配的类型记为校验失败。</summary>
     public static ValidatorContainer<T> IsEnum<T>(this ValidatorContainer<T> container, Type enumType, bool stopWhileFail)
     {
         if (container == null)
@@ -270,7 +272,11 @@ public static class ValidatorExtension
             return default!;
         }
 
-        if (!Enum.IsDefined(enumType, container.ValidatorObject!))
+        var underlyingType = Enum.GetUnderlyingType(enumType);
+        var value = container.ValidatorObject;
+        if (value == null ||
+            (value is not string && value.GetType() != enumType && value.GetType() != underlyingType) ||
+            !Enum.IsDefined(enumType, value))
         {
             container.AddError($"{container.ValueName}中选择的值不在列表中");
             if (stopWhileFail)
@@ -282,12 +288,16 @@ public static class ValidatorExtension
         return container;
     }
 
+    /// <summary>校验斜杠分隔的年月日和时分秒，允许月、日、时、分、秒为一位或两位。</summary>
     public static ValidatorContainer<T> IsDateTime<T>(this ValidatorContainer<T> container, bool stopWhileFail)
     {
-        return Regex(container,
-            @"^\d{4}/\d{1,2}/\d{1,2} \d{1,2}:\d{1,2}:\d{1,2}$",
-            "请在{0}中填写正确的时间格式",
-            stopWhileFail);
+        if (container == null)
+        {
+            return default!;
+        }
+
+        return container.IsTrue(value => DateTime.TryParseExact(value?.ToString(), "yyyy/M/d H:m:s",
+            CultureInfo.InvariantCulture, DateTimeStyles.None, out _), "请在{0}中填写正确的时间格式", stopWhileFail);
     }
 
     public static ValidatorContainer<T> IsMobile<T>(this ValidatorContainer<T> container, bool stopWhileFail)
@@ -330,7 +340,7 @@ public static class ValidatorExtension
 
         if (Encoding.Default.GetByteCount(container.ValidatorObject?.ToString() ?? string.Empty) > maxByte)
         {
-            var errorMessage = $"{container.ValueName}中最多只能输入{maxByte}字节的内容（对应{maxByte / 2}汉字）";
+            var errorMessage = $"{container.ValueName}中最多只能输入{maxByte}字节的内容";
             container.AddError(errorMessage);
             if (stopWhileFail)
             {
@@ -379,7 +389,7 @@ public static class ValidatorExtension
 
         if (Encoding.Default.GetByteCount(container.ValidatorObject?.ToString() ?? string.Empty) < minByte)
         {
-            var errorMessage = $"{container.ValueName}中至少需要输入{minByte}字节的内容（对应{minByte / 2}汉字）";
+            var errorMessage = $"{container.ValueName}中至少需要输入{minByte}字节的内容";
             container.AddError(errorMessage);
             if (stopWhileFail)
             {

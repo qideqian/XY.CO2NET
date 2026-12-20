@@ -45,6 +45,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\XY.CO2NET\XY.CO2NET.csproj" />
+    <InternalsVisibleTo Include="XY.OCR.AlibabaCloudTests" />
   </ItemGroup>
 
   <ItemGroup>

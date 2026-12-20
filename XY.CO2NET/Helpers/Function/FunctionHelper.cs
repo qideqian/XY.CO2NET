@@ -1,7 +1,8 @@
 ﻿using System;
 using System.Collections.Concurrent;
+using System.Threading;
 using System.Threading.Tasks;
-using System.Timers;
+using Timer = System.Timers.Timer;
 #if net48
 using WebCache = System.Web.Caching;
 #endif
@@ -13,7 +14,8 @@ namespace XY.CO2NET.Helpers
     /// </summary>
     public class FunctionHelper
     {
-        //public static object lock_lock = new object();//获取锁的锁
+        // 仅同步计时器的替换和摘除，不在锁内执行用户回调，也不为每个键永久保留锁。
+        private static readonly object TimerSync = new object();
         public static ConcurrentDictionary<string, object> lockDic = new ConcurrentDictionary<string, object>();
         public static ConcurrentDictionary<string, Timer> timerDic = new ConcurrentDictionary<string, Timer>();
 
@@ -39,28 +41,24 @@ namespace XY.CO2NET.Helpers
         /// <param name="action">要防抖的方法</param>
         public static void DebounceByTimer(string methodType, int millisecondsDelay, Action action)
         {
-            if (timerDic.TryGetValue(methodType, out Timer timer))
+            if (methodType == null) throw new ArgumentNullException(nameof(methodType));
+            var timer = new Timer(millisecondsDelay) { AutoReset = false };
+            timer.Elapsed += (sender, args) =>
             {
-                timer.Stop();
-                timer.Start();
-            }
-            else
-            {
-                lock (lockDic.GetOrAdd(methodType, new object()))
+                lock (TimerSync)
                 {
-                    timerDic.GetOrAdd(methodType, key =>
-                    {
-                        var timer = new Timer(millisecondsDelay);
-                        timer.AutoReset = false;
-                        timer.Elapsed += (o, e) =>
-                        {
-                            action();
-                            timer.Dispose();
-                            timerDic.TryRemove(methodType, out Timer _);
-                        };
-                        return timer;
-                    });
+                    // 已排队的旧事件可能在 Dispose 后才到达。
+                    if (!timerDic.TryGetValue(methodType, out var current) || current != timer) return;
+                    timerDic.TryRemove(methodType, out _);
+                    timer.Dispose();
                 }
+                action();
+            };
+            lock (TimerSync)
+            {
+                if (timerDic.TryGetValue(methodType, out var previous)) previous.Dispose();
+                timerDic[methodType] = timer;
+                timer.Start();
             }
         }
 
@@ -144,13 +142,38 @@ namespace XY.CO2NET.Helpers
         /// <param name="action">要节流的方法</param>
         public static void Throttle(string methodType, int millisecondsDelay, Action action)
         {
-            if (!taskDic.TryGetValue(methodType, out Task _))
+            var slot = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (!taskDic.TryAdd(methodType, slot.Task)) return;
+            RunThrottled(millisecondsDelay, action, slot, () => taskDic.TryRemove(methodType, out _));
+        }
+
+        /// <summary>同步执行已占位的操作，操作结束后计时；失败或零间隔时立即释放。</summary>
+        internal static void RunThrottled(int millisecondsDelay, Action action, TaskCompletionSource<bool> slot, Action release)
+        {
+            // 先撤销占位再通知等待者，允许完成后立即发起下一次调用。
+            void Finish()
+            {
+                release();
+                slot.TrySetResult(true);
+            }
+
+            try
             {
                 action();
-                var newTask = Task.Delay(millisecondsDelay);
-                newTask.ContinueWith(_ => taskDic.TryRemove(methodType, out Task _));
-                taskDic.TryAdd(methodType, newTask);
+                var delay = Task.Delay(millisecondsDelay);
+                if (!delay.IsCompleted)
+                {
+                    _ = delay.ContinueWith(_ => Finish(), CancellationToken.None,
+                        TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                    return;
+                }
             }
+            catch
+            {
+                Finish();
+                throw;
+            }
+            Finish();
         }
     }
 

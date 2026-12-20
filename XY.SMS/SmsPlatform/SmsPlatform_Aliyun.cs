@@ -1,5 +1,4 @@
 ﻿using Aliyun.Acs.Core;
-using Aliyun.Acs.Core.Exceptions;
 using Aliyun.Acs.Core.Profile;
 using Aliyun.Acs.Dysmsapi.Model.V20170525;
 using System;
@@ -19,7 +18,6 @@ namespace XY.SMS.SmsPlatform
         // SingleSendSmsRequest request = new SingleSendSmsRequest();
         //初始化ascClient,暂时不支持多region（请勿修改）
         private static readonly DefaultAcsClient acsClient = new(profile);
-        private static readonly SendSmsRequest request = new();
 
         public SmsPlatform_Aliyun(string accessKeyId, string accessKeySecret)
         {
@@ -82,7 +80,7 @@ namespace XY.SMS.SmsPlatform
         }
 
         /// <summary>
-        /// 
+        /// 每次提交使用独立请求，按服务端业务码返回提交结果。
         /// </summary>
         /// <param name="TemplateCode">必填:短信模板-可在短信控制台中找到，发送国际/港澳台消息时，请使用国际/港澳台短信模版</param>
         /// <param name="TemplateParam">可选:模板中的变量替换JSON串,如模板内容为"亲爱的${name},您的验证码为${code}"时,此处的值为{"name":"用户名", "code":"验证码数字"}</param>
@@ -91,8 +89,9 @@ namespace XY.SMS.SmsPlatform
         /// <returns></returns>
         public Task<SmsResult> Send(string TemplateCode, string TemplateParam, string SignName, string PhoneNumbers, Action<string> SaveToDatabaseCallback)
         {
-            try
+            return AlibabaSmsSubmission.Submit(() =>
             {
+                var request = new SendSmsRequest();
                 request.SetEndpoint("dysmsapi.aliyuncs.com");
                 request.RegionId = "cn-hangzhou";
                 request.Product = product;
@@ -111,27 +110,11 @@ namespace XY.SMS.SmsPlatform
                 //请求失败这里会抛ClientException异常
                 SendSmsResponse sendSmsResponse = acsClient.GetAcsResponse(request);
                 XYTrace.SendCustomLog("【短信发送】", $"编号：{TemplateCode}，模版：{TemplateParam}，签名：{SignName}，号码：{PhoneNumbers}。状态：{sendSmsResponse.Code}（{sendSmsResponse.Message}）。发送通道：Aliyun");
-                SaveToDatabaseCallback?.Invoke(sendSmsResponse.Message);
-                return Task.FromResult(new SmsResult() { SmsStatus = SmsStatus.成功, MSG = sendSmsResponse.Message });
-            }
-            catch (ServerException e)
+                return (sendSmsResponse.Code, sendSmsResponse.Message);
+            }, SaveToDatabaseCallback, () =>
             {
                 XYTrace.SendCustomLog("【发送短信失败】", $"编号：{TemplateCode}，模版：{TemplateParam}，签名：{SignName}，号码：{PhoneNumbers}。发送通道：Aliyun");
-                SaveToDatabaseCallback?.Invoke(e.Message);
-                return Task.FromResult(new SmsResult() { SmsStatus = SmsStatus.未知错误, MSG = e.Message });
-            }
-            catch (ClientException e)
-            {
-                XYTrace.SendCustomLog("【发送短信失败】", $"编号：{TemplateCode}，模版：{TemplateParam}，签名：{SignName}，号码：{PhoneNumbers}。发送通道：Aliyun");
-                SaveToDatabaseCallback?.Invoke(e.Message);
-                return Task.FromResult(new SmsResult() { SmsStatus = SmsStatus.未知错误, MSG = e.Message });
-            }
-            catch (Exception e)
-            {
-                XYTrace.SendCustomLog("【发送短信失败】", $"编号：{TemplateCode}，模版：{TemplateParam}，签名：{SignName}，号码：{PhoneNumbers}。发送通道：Aliyun");
-                SaveToDatabaseCallback?.Invoke(e.Message);
-                return Task.FromResult(new SmsResult() { SmsStatus = SmsStatus.未知错误, MSG = e.Message });
-            }
+            });
         }
 
         /// <summary>

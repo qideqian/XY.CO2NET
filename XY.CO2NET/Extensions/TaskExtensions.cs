@@ -67,23 +67,44 @@ namespace System.Threading.Tasks
         /// <summary>
         /// 调用各任务工厂并等待任一任务完成（成功、失败或取消），随后请求共享令牌取消，再等待该已完成任务。
         /// 不等待其余任务结束；返回的是 WhenAny 选中的已完成任务的结果或异常，并非首个成功结果。
-        /// 工厂同步抛出的异常及取消回调抛出的异常也会通过本方法返回的任务传播。
+        /// 工厂同步抛出异常时也会取消已启动的任务。取消回调异常按原约定向调用方传播。
         /// </summary>
         /// <typeparam name="T"></typeparam>
         /// <param name="functions"></param>
         /// <returns></returns>
         public static async Task<T> NeedOnlyOne<T>(params Func<CancellationToken, Task<T>>[] functions)
         {
+            if (functions == null) throw new ArgumentNullException(nameof(functions));
+            var tasks = new List<Task<T>>(functions.Length);
             var cts = new CancellationTokenSource();
-            var tasks = (from function in functions
-                         select function(cts.Token)).ToArray();
-            var completed = await Task.WhenAny(tasks).ConfigureAwait(false);
-            cts.Cancel();
-            foreach (var task in tasks)
+            Task<T> completed;
+            try
             {
-                var ignored = task.ContinueWith(t => { }, TaskContinuationOptions.OnlyOnFaulted);
+                foreach (var function in functions)
+                {
+                    var task = function(cts.Token);
+                    if (task == null) throw new ArgumentException("任务工厂不能返回 null。", nameof(functions));
+                    tasks.Add(task);
+                }
+                completed = await Task.WhenAny(tasks).ConfigureAwait(false);
             }
-            return await completed;
+            finally
+            {
+                try
+                {
+                    cts.Cancel();
+                }
+                finally
+                {
+                    // 不阻塞首个结果。其余任务退出后再释放令牌源，并观察它们可能产生的异常。
+                    _ = Task.WhenAll(tasks).ContinueWith(all =>
+                    {
+                        _ = all.Exception;
+                        cts.Dispose();
+                    }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                }
+            }
+            return await completed.ConfigureAwait(false);
         }
 
         /// <summary>
@@ -128,27 +149,37 @@ namespace System.Threading.Tasks
         }
 
         /// <summary>
-        /// 等待集中的所有任务，除非某个任务发生错误
-        /// 异常发生时停止等待
+        /// 首个任务失败时立即传播异常；无失败时等待全部结束，有取消则取消，否则按传入顺序返回结果。
         /// </summary>
         /// <typeparam name="T"></typeparam>
-        /// <param name="tasks"></param>
-        /// <returns></returns>
+        /// <param name="tasks">任务序列，不能包含 null。</param>
+        /// <returns>空序列直接返回空数组。</returns>
         public static Task<T[]> WhenAllOrFirstException<T>(IEnumerable<Task<T>> tasks)
         {
-            var inputs = tasks.ToList();
-            var ce = new CountdownEvent(inputs.Count);
-            var tcs = new TaskCompletionSource<T[]>();
+            var inputs = tasks.ToArray();
+            if (inputs.Length == 0) return Task.FromResult(Array.Empty<T>());
+            if (inputs.Any(task => task == null))
+                throw new ArgumentException("任务集合不能包含 null。", nameof(tasks));
 
-            Action<Task> onCompleted = (Task completed) =>
+            var remaining = inputs.Length;
+            var tcs = new TaskCompletionSource<T[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            // 即使结果已返回，后续失败的异常也要被观察。
+            void OnCompleted(Task<T> completed)
             {
                 if (completed.IsFaulted)
                     tcs.TrySetException(completed.Exception.InnerExceptions);
-                if (ce.Signal() && !tcs.Task.IsCompleted)
-                    tcs.TrySetResult(inputs.Select(t => t.Result).ToArray());
-            };
 
-            foreach (var t in inputs) t.ContinueWith(onCompleted);
+                if (Interlocked.Decrement(ref remaining) != 0 || tcs.Task.IsCompleted) return;
+                if (inputs.Any(t => t.IsCanceled))
+                    tcs.TrySetCanceled();
+                else
+                    tcs.TrySetResult(inputs.Select(t => t.Result).ToArray());
+            }
+
+            foreach (var task in inputs)
+                task.ContinueWith(OnCompleted, CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             return tcs.Task;
         }
     }

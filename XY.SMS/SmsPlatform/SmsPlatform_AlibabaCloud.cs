@@ -1,7 +1,5 @@
 ﻿using System;
-using System.Collections.Generic;
 using System.Threading.Tasks;
-using Tea;
 
 namespace XY.SMS.SmsPlatform
 {
@@ -16,13 +14,15 @@ namespace XY.SMS.SmsPlatform
             _accessKeySecret = accessKeySecret;
         }
 
-        public override string SmsServiceAddress => throw new NotImplementedException();
+        /// <summary>阿里云短信服务端点，和 SDK 客户端配置一致。</summary>
+        public override string SmsServiceAddress => "dysmsapi.aliyuncs.com";
 
         public override string GetLastCount()
         {
             throw new NotImplementedException();
         }
 
+        /// <summary>提交模板短信，并按服务端返回的业务码通知调用方。</summary>
         public static Task<SmsResult> Send(string TemplateCode, string TemplateParam, string SignName, string PhoneNumbers, Action<string> SaveToDatabaseCallback)
         {
             AlibabaCloud.SDK.Dysmsapi20170525.Client client = CreateClient();
@@ -35,39 +35,11 @@ namespace XY.SMS.SmsPlatform
                 //可选:模板中的变量替换JSON串,如模板内容为"亲爱的${name},您的验证码为${code}"时,此处的值为{"name":"用户名", "code":"验证码数字"}
                 TemplateParam = TemplateParam
             };
-            try
+            return AlibabaSmsSubmission.Submit(() =>
             {
-                // 复制代码运行请自行打印 API 的返回值
-                var sendSmsResponse = client.SendSmsWithOptions(sendSmsRequest, new AlibabaCloud.TeaUtil.Models.RuntimeOptions());
-                SaveToDatabaseCallback?.Invoke(sendSmsResponse.Body.Message);
-                return Task.FromResult(new SmsResult() { SmsStatus = SmsStatus.成功, MSG = sendSmsResponse.Body.Message });
-            }
-            catch (TeaException error)
-            {
-                // 此处仅做打印展示，请谨慎对待异常处理，在工程项目中切勿直接忽略异常。
-                // 错误 message
-                Console.WriteLine(error.Message);
-                // 诊断地址
-                Console.WriteLine(error.Data["Recommend"]);
-                AlibabaCloud.TeaUtil.Common.AssertAsString(error.Message);
-                SaveToDatabaseCallback?.Invoke($"{error.Message}\r\n\r\n诊断地址：{error.Data["Recommend"]}");
-                return Task.FromResult(new SmsResult() { SmsStatus = SmsStatus.未知错误, MSG = $"{error.Message}\r\n\r\n诊断地址：{error.Data["Recommend"]}" });
-            }
-            catch (Exception _error)
-            {
-                TeaException error = new(new Dictionary<string, object>
-                {
-                    { "message", _error.Message }
-                });
-                // 此处仅做打印展示，请谨慎对待异常处理，在工程项目中切勿直接忽略异常。
-                // 错误 message
-                Console.WriteLine(error.Message);
-                // 诊断地址
-                Console.WriteLine(error.Data["Recommend"]);
-                AlibabaCloud.TeaUtil.Common.AssertAsString(error.Message);
-                SaveToDatabaseCallback?.Invoke($"{error.Message}\r\n\r\n诊断地址：{error.Data["Recommend"]}");
-                return Task.FromResult(new SmsResult() { SmsStatus = SmsStatus.未知错误, MSG = $"{error.Message}\r\n\r\n诊断地址：{error.Data["Recommend"]}" });
-            }
+                var body = client.SendSmsWithOptions(sendSmsRequest, new AlibabaCloud.TeaUtil.Models.RuntimeOptions())?.Body;
+                return (body?.Code, body?.Message);
+            }, SaveToDatabaseCallback);
         }
 
         public override Task<SmsResult> Send(string MSGContent, string SignName, string PhoneNumbers, Action<string> SaveToDatabaseCallback)

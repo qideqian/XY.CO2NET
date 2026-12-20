@@ -39,7 +39,7 @@ namespace XY.CO2NET
         }
 
         /// <summary>
-        /// 调用 ThreadUtility.Register；在线程容器为空时创建并启动后台队列线程
+        /// 调用 ThreadUtility.Register，补齐队列线程并启动预先登记的未启动线程。
         /// </summary>
         /// <returns>传入的服务集合；此方法不添加 DI 服务描述。</returns>
         public static IServiceCollection AddXYThreads(this IServiceCollection services)

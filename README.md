@@ -42,15 +42,45 @@ XY.CO2NET 是一个多项目基础能力集合仓库，覆盖缓存、短信、O
 
 ## master 自动发布 NuGet
 
-提交推送到 GitHub 的 `master` 后，`.github/workflows/nuget-publish.yml` 自动完成：
+**通过 Pull Request（PR）合并到 `master` 即可发布。** 推送工作分支、创建或更新 PR 都不会发包。合并后，`master` 的 `push` 事件会触发[发布工作流](.github/workflows/nuget-publish.yml)。即使只修改 README，合并后也会发布全部 7 个包。
+
+### 提交并合并 PR
+
+1. 从最新的 `master` 创建工作分支。以下命令中的 `docs/update-guide` 是示例分支名。
+
+   ```powershell
+   git switch master
+   git pull --ff-only origin master
+   git fetch origin --tags
+   git switch -c docs/update-guide
+   ```
+
+2. 修改文件，核对差异，提交本次改动并完成[本地验证](#本地验证)。以下以更新 README 为例。
+
+   ```powershell
+   git diff -- README.md
+   git add -- README.md
+   git diff --cached --check
+   git commit -m "更新使用说明"
+   ```
+
+3. 验证通过后执行 `git push -u origin docs/update-guide`，在 GitHub 创建 PR，选择 `master` 作为目标分支。若先创建草稿，检查完成后将其标记为 **Ready for review**。
+4. 核对 PR 的文件差异和合并条件。当前分支保护要求通过 PR 合并，必需批准数为 0。有合并权限的维护者可选择 **Merge pull request** 并确认合并，无需他人批准。若 GitHub 提示需要绕过规则，请先检查未满足的条件。
+5. 合并后在 [GitHub Actions](https://github.com/qideqian/XY.CO2NET/actions/workflows/nuget-publish.yml) 查看对应合并提交的运行结果。无需再次推送 `master`、手动启动发布或创建标签。
+
+### 自动发布与核验
+
+工作流按以下顺序执行。
 
 1. 读取当前发布线的 Git 标签和 NuGet 已发布版本，递增补丁号。
 2. 使用 `global.json` 指定的 .NET SDK，在 Windows 上构建并运行全部测试。
 3. 使用同一版本打包 7 个类库，校验包版本、目标框架程序集、内部依赖和 OCR 符号包。
-4. 保存包到本次 Actions 的 Artifacts，通过 NuGet 可信发布取得临时凭据，创建指向本次提交的 `v版本号` 注释标签。
+4. 保存包到本次 Actions 的 Artifacts，通过 NuGet 可信发布取得临时凭据，创建指向 `master` 上本次提交的 `v版本号` 注释标签。
 5. 向 nuget.org 上传全部包和符号包，并在 Actions 摘要中记录版本与提交。
 
-日常提交后执行 `git push origin master` 即可，无需手动修改各项目的 `<Version>` 或创建标签。自动版本只在构建时传入，不回写源码，因此不会产生机器人提交循环。推送标签本身不会触发此工作流。
+版本号仅在构建时传入，无需修改各项目的 `<Version>`。工作流不会回写源码，推送标签本身也不会触发发布。
+
+核验时，先确认 Actions 运行成功且版本标签指向本次合并后的提交，再按[发布清单](.github/nuget-release.json)逐个确认 7 个包在 nuget.org 上均可按该版本还原。公共索引可能晚于上传完成，等待同步期间无需重复发布。
 
 ### 版本规则
 
@@ -73,7 +103,7 @@ XY.CO2NET 是一个多项目基础能力集合仓库，覆盖缓存、短信、O
 - 使用 NuGet 的 [Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing) 获取短期凭据，不再读取仓库中旧的 `NUGET_API_KEY` Secret，也无需定期手工更新长期密钥。
 - NuGet 账户 `qideqian` 的可信发布策略需对应仓库所有者 `qideqian`、仓库 `XY.CO2NET`、工作流文件名 `nuget-publish.yml`、环境 `production`，并允许发布上述包的新版本。工作流通过 `NuGet/login@v1` 和 `id-token: write` 使用这条已有策略；账户名是公开名称，不是密钥。
 - 工作流使用自带的 `GITHUB_TOKEN`，通过 `contents: write` 创建标签。如果仓库标签规则限制创建 `v*`，需要允许该工作流；标签推送失败时不会开始上传 NuGet。
-- 构建、测试、包检查或临时凭据获取失败时，不创建标签、不上传包。标签表示该版本已绑定到指定提交，最终是否发布成功以 Actions 结果为准。
+- 构建、测试、包检查或临时凭据获取失败时，工作流不会创建标签或上传包。标签只表示该版本已绑定到指定提交，仍需核对上传结果和 NuGet 公共索引。
 - 标签创建成功后若上传中断，在原 Actions 运行中选择 **Re-run failed jobs**。脚本会复用该提交已有的标签，跳过已经发布的包并补发剩余包和符号包，不额外增加版本，也不移动标签。
 - 支持在 Actions 中选择 `master` 手动运行；其他分支会跳过发布。同一个已打标签的提交再次手动运行，也会复用原版本。
 
@@ -95,7 +125,7 @@ $release = ./.github/scripts/Get-NuGetReleaseVersion.ps1
 ./.github/scripts/Invoke-NuGetReleaseBuild.ps1 -Version $release.Version -OutputDirectory artifacts/nuget-local
 ```
 
-`artifacts/` 已被 Git 忽略。本地验证不会向 GitHub 或 NuGet 写入数据；真正发布需将配置和脚本一并提交并推送到 `master`。
+`artifacts/` 已被 Git 忽略。本地验证不会向 GitHub 或 NuGet 写入数据。重复验证时请指定新的空输出目录。正式版本由工作流在 PR 合并后重新计算。
 
 ## 安全扫描（gitleaks）
 

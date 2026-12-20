@@ -32,6 +32,8 @@ XY.CO2NET 是一个多项目基础能力集合仓库，覆盖缓存、短信、O
 
 从早期版本升级时，请查看[兼容性检查和升级注意事项](docs/COMPATIBILITY-REVIEW.md#优先检查的调用点)，重点核对短信回调、AI 服务选择、缓存计数和 MVC 校验。
 
+迁移到 .NET 10 时，请参阅[迁移指南](docs/NET10-MIGRATION.md)，核对各目标框架的依赖版本，并按指南中的命令检查 `net10.0` 构建。
+
 ## NuGet 包发布说明（更新）
 
 - 多项目已统一补充 `PackageIcon`、`PackageReadmeFile`、License 与仓库元数据

@@ -90,7 +90,7 @@ NET Core模式下通过`RegisterService.Start(XYSetting xySetting)`注册
 
 ## NuGet 自动发布
 
-提交推送到 GitHub 的 `master` 后，工作流自动递增 `2.0.x` 补丁版本，在构建和测试通过后创建对应标签并发布全部 NuGet 包。无需手动创建或删除版本标签。
+通过 PR 合并到 `master` 时，如果变更仅涉及任意目录的 `README.md` 或仓库根目录下的 `docs/`，工作流会跳过自动发布。只要包含其他文件的改动，工作流就会自动递增 `2.0.x` 补丁版本，在构建和测试通过后创建对应标签并发布全部 7 个 NuGet 包。无需手动创建或删除版本标签。
 
 发布配置、密钥设置、本地验证和失败重试说明见[仓库发布文档](https://github.com/qideqian/XY.CO2NET#master-自动发布-nuget)。
 

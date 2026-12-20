@@ -1,6 +1,29 @@
 # XY.CO2NET 兼容性检查与升级说明
 
-对照提交 `6ca4041`。本轮检查覆盖七个类库的功能、并发行为、公开 API 和打包结果，不包含安全审计。没有要求调用方更换目标框架、迁移数据或统一改写调用代码的升级。行为变化请按下表逐项核对。
+## NuGet 依赖更新
+
+以已发布的 `2.0.12` 为基线。七个包保留原有目标框架和公开方法签名，无需迁移业务数据。[该版本的 CI](https://github.com/qideqian/XY.CO2NET/actions/runs/50583254324) 在多目标构建中重复报告了 6 条 NU1902 和 18 条 NU1903。以下按实际引入依赖的框架列出变化。
+
+| 使用场景 | 调整与原因 | 升级注意事项 |
+| --- | --- | --- |
+| 从源码构建 | 两个 OCR 项目移除 `Microsoft.SourceLink.GitHub 8.0.0`，使用 [SDK 内置的 Source Link](https://github.com/dotnet/sourcelink)。其依赖 `Microsoft.Build.Tasks.Git 8.0.0` 没有同系列补丁，原 SDK 10.0.204 内置版本也在[公告范围](https://github.com/advisories/GHSA-23fw-v26w-5fgq)内。 | [global.json](../global.json) 改用 [SDK 10.0.405](https://dotnet.microsoft.com/download/dotnet/10.0)，保留 `latestFeature`。只安装 10.0.204 的构建机需要更新 SDK。单纯引用 NuGet 包无需安装这套构建工具。 |
+| 两个 OCR 包的 `netstandard2.0` | `System.Text.Json` 从 10.0.0 更新至 [10.0.16](https://www.nuget.org/packages/System.Text.Json/10.0.16)，同时满足[第一份公告](https://github.com/advisories/GHSA-jhxf-6qff-p2jg)和[第二份公告](https://github.com/advisories/GHSA-mr7c-36pq-2g89)的 10.x 修复要求。 | OCR 的 `net6.0` 和 `net10.0` 继续使用框架提供的 JSON 实现。 |
+| AI 包的 `netstandard2.0` 和 `net6.0` | Semantic Kernel 原来传递引入 `System.Text.Json 10.0.4`。在这两个框架显式声明 10.0.16 下限，让安装包的项目也能取得补丁。 | Semantic Kernel 仍为 1.74.0，`net10.0` 未增加 JSON 包依赖。 |
+
+如果应用直接固定了更低版本，请同步检查 `System.Text.Json`、`System.Text.Encodings.Web`、`System.IO.Pipelines` 和 `Microsoft.Bcl.AsyncInterfaces` 的版本约束。使用锁文件的项目需重新还原并核对差异，避免 [NU1605 降级冲突](https://learn.microsoft.com/nuget/reference/errors-and-warnings/nu1605)。
+
+使用 .NET 10 共享框架时，部署机需安装 [10.0.16 或后续 10.0 补丁](https://dotnet.microsoft.com/download/dotnet/10.0)。自包含应用应带上更新后的运行时重新发布。[.NET 6 已结束支持](https://dotnet.microsoft.com/platform/support/policy/dotnet-core)，本次保留其构建目标，建议另行规划宿主升级。
+
+### 依赖更新的本地复验
+
+- 使用 SDK 10.0.405，在直接和传递依赖审计开启的情况下完成强制还原、Release 全量构建和发布前检查。解决方案为 0 警告、0 错误，115 项测试通过。
+- 与 2.0.12 对照，7 个包通过 API 兼容性检查，21 个目标程序集保留，两个 OCR 符号包中的 6 个 PDB 均保留源码映射。
+- 从本地包安装后，在 .NET Framework 4.8、.NET 6 和 .NET 10 上验证了 AI 结构化提取与两种 OCR 的模拟响应。三种宿主实际加载的 `System.Text.Json` 均为 10.0.16。
+- 独立的 .NET 6 示例同时引用 AI 和两个 OCR 包。升级后原有的两条 NU1903 消失。新旧版本均有相同的 26 条框架支持提示，包括 SDK 的 NETSDK1138 和 25 个依赖包的支持范围提示。
+
+## 2.0.12 功能与编译调整
+
+以下记录对照提交 `6ca4041`，覆盖七个类库的功能、并发行为、公开 API 和打包结果。
 
 ## 优先检查的调用点
 
@@ -37,7 +60,7 @@
 | 移除全局静态配置、缓存单例及公开队列集合 | 现有宿主可直接读写静态成员，依赖初始化时机和进程级共享。直接改成按宿主注入会改变生命周期。 | 先增加实例化入口，明确由谁创建和释放服务，覆盖多宿主和后台任务退出测试，旧入口经过弃用期后再移除。 |
 | 统一替换为现代目标框架 | 旧宿主可能无法装载新程序集。历史 `20.0.4` 消费者也不会自动切换到 `2.0.x`。 | 先盘点调用项目和依赖约束，保留旧框架构建，按项目验证。版本选择规则见[发布说明](../README.md#版本规则)。 |
 
-## 复验范围
+## 2.0.12 功能与编译调整的复验范围
 
 本轮使用 .NET SDK 10.0.204，对原提交与修复版传入同一个本地校验版本号。校验包没有上传。
 

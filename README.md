@@ -28,7 +28,9 @@ XY.CO2NET 是一个多项目基础能力集合仓库，覆盖缓存、短信、O
 - `net6.0`
 - `net10.0`
 
-本轮改动保留各包的目标框架和公开方法签名。升级前请查看[兼容性检查和升级注意事项](docs/COMPATIBILITY-REVIEW.md)，重点核对短信回调、AI 服务选择、缓存计数和 MVC 校验。
+各包保留原有目标框架和公开方法签名。从源码构建请使用 [global.json](global.json) 指定的 .NET SDK 10.0.405 或符合其滚动策略的更新版本。使用 AI 或 OCR 包的项目请核对 [JSON 依赖与运行时补丁](docs/COMPATIBILITY-REVIEW.md#nuget-依赖更新)。
+
+从早期版本升级时，请查看[兼容性检查和升级注意事项](docs/COMPATIBILITY-REVIEW.md#优先检查的调用点)，重点核对短信回调、AI 服务选择、缓存计数和 MVC 校验。
 
 ## NuGet 包发布说明（更新）
 

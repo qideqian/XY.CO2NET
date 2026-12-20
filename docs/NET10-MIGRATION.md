@@ -66,4 +66,4 @@ dotnet build .\XY.CO2NET.Cache.Redis\XY.CO2NET.Cache.Redis.csproj -c Release -f 
 dotnet build .\XY.SMS\XY.SMS.csproj -c Release -f net10.0 --no-restore
 ```
 
-本地执行通过后再发布，可降低跨 TFM 回归风险。
+以上命令只检查核心库、Redis 缓存和短信项目的 `net10.0` 构建。合并代码前，请按[本地验证](../README.md#本地验证)运行完整测试并检查全部 7 个包。代码合并到 `master` 后，请按[自动发布与核验](../README.md#自动发布与核验)确认版本标签和 NuGet 上的包版本。
